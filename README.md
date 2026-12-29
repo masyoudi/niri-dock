@@ -1,0 +1,221 @@
+# niri-dock
+
+![niri-dock screenshot](docs/screenshots/niri-dock.png)
+
+A dock and application picker for the Niri Wayland compositor, built with Rust and Iced. The dock shows pinned applications and running windows, can filter windows by workspace, and includes auto-hide, context menus, and an in-app settings panel.
+
+This project is under active development. Placement and interaction behavior may change, and the dock currently supports a horizontal layout at the bottom edge only.
+
+## Contents
+
+- [Requirements](#requirements)
+- [Run the application](#run-the-application)
+- [Using the dock](#using-the-dock)
+- [Configuration](#configuration)
+- [Development](#development)
+- [Project layout](#project-layout)
+- [Troubleshooting](#troubleshooting)
+- [Vendored Iced renderer](#vendored-iced-renderer)
+- [License](#license)
+
+## Requirements
+
+- Linux in a Wayland session running Niri
+- Rust and Cargo 1.92 or newer
+- `pkg-config` and development headers for GLib/GIO
+- A working graphics stack supported by `wgpu` (including the Vulkan runtime used by the enabled backend)
+
+Native package names differ between distributions. Install the development packages for GLib/GIO and the graphics backend before building if Cargo reports a missing system library or `pkg-config` file.
+
+The application reads Niri's IPC socket from `NIRI_SOCKET`, which Niri normally provides to processes started in its session. Launch the dock from that session so the socket and Wayland display are available.
+
+## Run the application
+
+Build and launch in release mode:
+
+```sh
+cargo run --release
+```
+
+For a development build with faster incremental rebuilds:
+
+```sh
+cargo run
+```
+
+To build a binary for manual installation:
+
+```sh
+cargo build --release
+install -Dm755 target/release/niri-dock "$HOME/.local/bin/niri-dock"
+```
+
+You can then launch `niri-dock` from a terminal inside Niri or add it to your Niri startup commands using the path where you installed it. This repository does not currently provide a package or system service.
+
+The application prints the config path on startup. If the config is missing or invalid, it starts with built-in defaults and reports a status in Settings. Saving settings writes a valid config to the user config path.
+
+## Using the dock
+
+- Move the pointer to the bottom edge to reveal the dock when auto-hide is enabled. The trigger thickness and show/hide delays are configurable.
+- Select the applications button to open the application picker. Search by application name, launch an app, or pin/unpin it from the picker row.
+- Select a pinned app to launch or focus it. Right-click a pinned app for **New window** and **Unpin** actions.
+- Select a running window to focus it. Right-click it to open its context menu; available actions include **New window** when the app can be identified and **Close window**.
+- Drag pinned items to change their order. The dock can scroll when its contents exceed the configured maximum width.
+- Open **Settings** from the picker to edit appearance, visibility, animation, workspace filtering, and monitor selection. Changes are staged until **Apply and save** is selected. **Reset defaults** resets the settings draft.
+- When the picker is open, Up/Down moves the selected application, Enter launches it, and Escape closes the picker. In Settings, Tab and Shift+Tab move focus; arrow keys adjust focused choices and sliders.
+
+## Configuration
+
+The user config is stored at:
+
+```text
+${XDG_CONFIG_HOME:-$HOME/.config}/niri-dock/config.toml
+```
+
+[`config/default.toml`](config/default.toml) is the checked-in example and starting reference. The application does not overwrite an existing user config on launch. Settings saved in the UI update the user config file.
+
+Example:
+
+```toml
+[dock]
+position = "bottom"
+orientation = "horizontal"
+scrollbar = "automatic"
+indicator_style = "pill"
+background_mode = "linear-gradient"
+background_color = "#0b0f16"
+background_end_color = "#172b45"
+background_angle_deg = 135
+max_width = 1100
+icon_size = 38
+spacing = 5
+padding = 5
+inset_px = 8
+corner_radius = 16
+opacity_percent = 92
+border_width = 1
+border_style = "solid"
+border_color = "#78d6ff4d"
+hover_scale_percent = 115
+hover_animation_ms = 140
+
+[behavior]
+visibility = "auto-hide"
+animation_style = "slide"
+show_delay_ms = 120
+hide_delay_ms = 600
+animation_duration_ms = 220
+trigger_thickness_px = 12
+workspace_mode = "active-workspace"
+# monitor = "DP-1"
+
+[[pinned]]
+desktop_file = "org.mozilla.firefox.desktop"
+match_app_ids = ["firefox"]
+```
+
+### Dock options
+
+| Key | Values and effect |
+| --- | --- |
+| `position` | Currently only `"bottom"` is supported. |
+| `orientation` | Currently only `"horizontal"` is supported. |
+| `scrollbar` | `"hidden"` or `"automatic"`. |
+| `indicator_style` | `"dot"`, `"pill"`, or `"bordered"` for running/focused app indicators. |
+| `background_mode` | `"solid"` or `"linear-gradient"`. |
+| `background_color` | Start/solid color as `#RRGGBB` or `#RRGGBBAA`. |
+| `background_end_color` | Gradient end color in the same hex format. |
+| `background_angle_deg` | Gradient angle from 0 through 359 degrees. |
+| `max_width` | Maximum dock width, 320–8192 pixels. |
+| `icon_size` | Icon size, 16–256 pixels. |
+| `spacing`, `padding` | Space between items and inner item padding; each can be 0–128 pixels. |
+| `inset_px` | Distance of the dock from the screen edge, 0–48 pixels. |
+| `corner_radius` | Dock corner radius, 0–128 pixels. |
+| `opacity_percent` | Dock opacity from 0 through 100. |
+| `border_width` | Border width from 0 through 16 pixels. |
+| `border_style` | `"solid"`, `"dashed"`, `"dotted"`, or `"double"`. |
+| `border_color` | Border color as `#RRGGBB` or `#RRGGBBAA`. |
+| `hover_scale_percent` | Hover scale from 100 through 150 percent. |
+| `hover_animation_ms` | Hover animation duration, up to 1000 ms. |
+
+### Behavior options
+
+| Key | Values and effect |
+| --- | --- |
+| `visibility` | `"auto-hide"` or `"always-visible"`. |
+| `animation_style` | `"fade"`, `"slide"`, `"fade-slide"`, or `"scale-fade"`. |
+| `show_delay_ms` | Auto-hide reveal delay, up to 10,000 ms. |
+| `hide_delay_ms` | Hide delay after leaving the dock, up to 60,000 ms. |
+| `animation_duration_ms` | Show/hide animation duration, up to 10,000 ms. |
+| `trigger_thickness_px` | Bottom-edge trigger region, 1–64 pixels. |
+| `workspace_mode` | `"active-workspace"` to show windows from the active workspace, or `"all-workspaces"`. |
+| `monitor` | Optional output connector name, such as `"DP-1"`. Leave unset for automatic selection. Changing this setting requires restarting the dock. |
+
+### Pinned applications
+
+Each `[[pinned]]` entry uses a desktop entry ID ending in `.desktop`. `match_app_ids` is optional and lists extra Niri app IDs that should be treated as the same application. Usually the picker manages pins and their order; edit this section manually only when you need to set an explicit app ID match.
+
+Configuration keys are strict: unknown keys and invalid values are rejected. The dock currently accepts only bottom/horizontal placement even though other enum values are reserved in the schema.
+
+## Development
+
+Check formatting, compile the project, and run the unit tests with:
+
+```sh
+cargo fmt -- --check
+cargo check
+cargo test
+```
+
+Run with IPC event logging enabled when investigating compositor updates:
+
+```sh
+NIRI_DOCK_DEBUG_IPC=1 cargo run
+```
+
+The debug setting is checked once at startup. Unset it for normal use.
+
+### Where to make changes
+
+- Config fields and validation: `src/config/schema.rs` and `src/config/validation.rs`
+- Default config example: `config/default.toml`
+- Config load/save and backup behavior: `src/config/loader.rs`
+- Application state and message handling: `src/app.rs`
+- Layer-shell setup, icon discovery, and top-level helpers: `src/main.rs`
+- Niri IPC connection and requests: `src/niri/client.rs`
+- Niri event parsing and state updates: `src/niri/events.rs`, `src/niri/parser.rs`, and `src/niri/state.rs`
+- UI pieces: `src/ui/dock.rs`, `src/ui/picker.rs`, `src/ui/popups.rs`, `src/ui/settings.rs`, and `src/ui/widgets.rs`
+- Shared app/window/workspace models: `src/domain/`
+
+When adding a config option, update the schema/defaults, validation, and `config/default.toml`. If it should be editable in the UI, also update the settings controls and their message/update handling. When changing Niri event support, follow the flow from wire parsing in `src/niri/parser.rs` through `src/niri/state.rs` to message handling in `src/app.rs`.
+
+## Project layout
+
+```text
+src/
+  app.rs       application state, messages, update logic, subscriptions
+  config/      config model, validation, load/save
+  domain/      application, window, workspace, and dock models
+  niri/        Niri IPC client, event parser, compositor state
+  ui/          dock, picker, popups, settings, shared widgets
+  main.rs      startup, layer-shell setup, icon helpers
+config/        default TOML example
+assets/        built-in SVG icons
+vendor/        local iced_wgpu patch used by Cargo
+```
+
+## Troubleshooting
+
+- **The dock cannot connect to Niri:** start it from inside the Niri session and check that `NIRI_SOCKET` is set. IPC event logging can help diagnose updates.
+- **The dock does not appear:** check `behavior.visibility`, the trigger thickness, and whether the pointer reaches the bottom edge. Try `"always-visible"` while diagnosing auto-hide.
+- **A config change does not load:** check the path printed at startup, TOML syntax, allowed ranges, and spelling. Unknown keys are rejected. Use the Settings panel to restore defaults or correct the file.
+- **The selected monitor did not change:** monitor selection is applied when the dock starts; restart it after saving the connector name.
+- **Cargo reports a missing native library:** install the matching GLib/GIO development package and `pkg-config`, then rerun Cargo.
+
+## Vendored Iced renderer
+
+The root `Cargo.toml` patches `iced_wgpu` to [`vendor/iced_wgpu`](vendor/iced_wgpu). This local copy is required for the project's renderer changes. Keep its source and manifests when publishing the repository; the vendor crate's own lockfile is ignored because the root `Cargo.lock` controls this application build.
+
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE).

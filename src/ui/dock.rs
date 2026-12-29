@@ -1,0 +1,366 @@
+use super::picker::picker_view;
+use super::popups::{context_menu_view, context_popup_rect};
+use super::settings::{PillBorderCanvas, color_picker_view};
+use super::widgets::*;
+use crate::*;
+use iced::Radians;
+use iced::widget::{button, column, container, row, scrollable, stack, text};
+
+fn dock_scrollbar_style(theme: &iced::Theme, status: scrollable::Status) -> scrollable::Style {
+    use scrollable::{Rail, Scroller};
+
+    let emphasized = matches!(
+        status,
+        scrollable::Status::Hovered {
+            is_horizontal_scrollbar_hovered: true,
+            ..
+        } | scrollable::Status::Dragged {
+            is_horizontal_scrollbar_dragged: true,
+            ..
+        }
+    );
+    let mut style = scrollable::default(theme, status);
+    let scroller = Scroller {
+        background: iced::Background::Color(if emphasized {
+            Color::from_rgb(0.35, 0.67, 0.88)
+        } else {
+            Color::from_rgb(0.39, 0.45, 0.53)
+        }),
+        border: iced::Border {
+            radius: 999.0.into(),
+            width: 0.0,
+            color: Color::TRANSPARENT,
+        },
+    };
+    let rail = Rail {
+        background: None,
+        border: iced::Border::default(),
+        scroller,
+    };
+    style.horizontal_rail = rail;
+    style
+}
+
+pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
+    if state.auto_hide && !state.dock_visible && !state.niri_state.overview_open {
+        let hidden_surface = container(text("")).width(Length::Fill).height(Length::Fill);
+        return iced::widget::sensor::Sensor::new(hidden_surface)
+            .on_resize(|size| Message::SurfaceMeasured {
+                width: size.width.floor() as u32,
+                height: size.height.floor() as u32,
+            })
+            .into();
+    }
+
+    let icon_size = f32::from(state.config.dock.icon_size);
+    let (visual_alpha, icon_scale, slide_progress) = visibility_visuals(state);
+    let apps_icon_size = (icon_size * 2.0 / 3.0).max(16.0) * icon_scale;
+    let apps_hover_scale = hover_scale(state, "apps-grid");
+    let apps_icon = iced::widget::svg(iced::widget::svg::Handle::from_memory(include_bytes!(
+        "../../assets/apps-grid.svg"
+    )))
+    .opacity(visual_alpha)
+    .width(Length::Fixed(apps_icon_size * apps_hover_scale))
+    .height(Length::Fixed(apps_icon_size * apps_hover_scale));
+    let apps_icon_box = container(apps_icon)
+        .width(Length::Fixed(icon_size))
+        .height(Length::Fixed(icon_size))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center);
+    let apps_indicator_space = container(text(""))
+        .width(Length::Fixed(icon_size))
+        .height(Length::Fixed(3.0));
+    let apps_button = iced::widget::mouse_area(
+        button(
+            column![apps_icon_box, apps_indicator_space]
+                .align_x(Alignment::Center)
+                .spacing(3),
+        )
+        .padding(f32::from(state.config.dock.padding))
+        .style(move |theme, status| application_button_style(theme, status, false, visual_alpha))
+        .on_press(Message::TogglePicker),
+    )
+    .on_enter(Message::DockItemHovered("apps-grid".to_owned()))
+    .on_exit(Message::DockItemHoverLeft);
+    let windows = crate::unpinned_running_windows(state);
+    let mut apps_by_desktop_file = HashMap::with_capacity(state.applications.len());
+    let mut apps_by_id = HashMap::with_capacity(state.applications.len());
+    for app in &state.applications {
+        apps_by_desktop_file
+            .entry(app.desktop_file.as_str())
+            .or_insert(app);
+        for app_id in &app.matching_app_ids {
+            apps_by_id.entry(app_id.to_lowercase()).or_insert(app);
+        }
+    }
+    let spacing = f32::from(state.config.dock.spacing);
+    let button_padding = f32::from(state.config.dock.padding);
+    let insertion_preview = || {
+        container(text(""))
+            .width(Length::Fixed(3.0))
+            .height(Length::Fixed(icon_size + button_padding * 2.0 + 6.0))
+            .style(|_theme: &iced::Theme| iced::widget::container::Style {
+                background: Some(iced::Background::Color(Color::from_rgb(0.47, 0.84, 1.0))),
+                border: iced::Border {
+                    radius: 2.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+    };
+    let mut pinned = state.config.pinned.iter().enumerate().fold(row![apps_button].spacing(spacing), |bar, (index, pin)| {
+        let bar = if state.drag_target == Some(index) { bar.push(insertion_preview()) } else { bar };
+        let app = apps_by_desktop_file
+            .get(pin.desktop_file.as_str())
+            .copied();
+        let name = app.map(|app| app.name.as_str()).unwrap_or(&pin.desktop_file);
+        let icon_path = app.and_then(app_icon_path)
+            .or_else(|| resolve_icon("application-x-executable"));
+        let dragged = drag_is_active(state)
+            && matches!(state.drag_source.as_ref(), Some(DragSource::Pin(source)) if source == &pin.desktop_file);
+        let item_alpha = visual_alpha * if dragged { 0.34 } else { 1.0 };
+        let hover_key = pin.desktop_file.clone();
+        let hover_multiplier = hover_scale(state, &hover_key);
+        let item: Element<'_, Message> = icon_path.as_ref()
+            .map(|path| icon_element(path, icon_size * icon_scale, item_alpha))
+            .unwrap_or_else(|| text(name).size(12).style(move |theme: &iced::Theme| iced::widget::text::Style { color: Some(alpha(theme.palette().text, item_alpha)) }).into());
+        let item: Element<'_, Message> = iced::widget::Float::new(item).scale(hover_multiplier).into();
+        let scaled_icon_size = icon_size * icon_scale;
+        let item = container(item)
+            .width(Length::Fixed(scaled_icon_size))
+            .height(Length::Fixed(scaled_icon_size))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center);
+        let pin_window = crate::matching_window_for_pin(state, &pin.desktop_file);
+        let running = pin_window.is_some();
+        let focused = pin_window.is_some_and(|window| window.is_focused);
+        let (indicator_width, indicator_height, indicator_radius) = indicator_metrics(state.config.dock.indicator_style, icon_size, focused);
+        let indicator = container(text(""))
+            .width(Length::Fixed(indicator_width))
+            .height(Length::Fixed(indicator_height))
+            .style(move |_theme: &iced::Theme| iced::widget::container::Style {
+                background: Some(iced::Background::Color(if focused {
+                    alpha(Color::from_rgb(0.47, 0.84, 1.0), item_alpha)
+                } else if running {
+                    alpha(Color::from_rgba(1.0, 1.0, 1.0, 0.48), item_alpha)
+                } else {
+                    Color::TRANSPARENT
+                })),
+                border: iced::Border { radius: indicator_radius.into(), ..Default::default() },
+                ..Default::default()
+            });
+        let content = column![item, indicator].align_x(Alignment::Center).spacing(3);
+        bar.push(iced::widget::mouse_area(button(content).padding(button_padding).style(move |theme, status| application_button_style(theme, status, focused, item_alpha)))
+            .on_press(Message::BeginDrag(DragSource::Pin(pin.desktop_file.clone())))
+            .on_enter(Message::DockItemHovered(hover_key))
+            .on_exit(Message::DockItemHoverLeft)
+            .on_right_press(Message::ShowPinMenu(pin.desktop_file.clone())))
+    });
+    if state.drag_target == Some(state.config.pinned.len()) {
+        pinned = pinned.push(insertion_preview());
+    }
+    let has_running_windows = !windows.is_empty();
+    let running = windows.into_iter().fold(row![].spacing(spacing), |bar, window| {
+        let app = window
+            .app_id
+            .as_deref()
+            .and_then(|app_id| apps_by_id.get(&app_id.to_lowercase()).copied());
+        let name = app.map(|app| app.name.as_str()).or(window.app_id.as_deref()).unwrap_or("App");
+        let icon_path = app.and_then(app_icon_path)
+            .or_else(|| window.app_id.as_deref().and_then(resolve_icon))
+            .or_else(|| resolve_icon("application-x-executable"));
+        let hover_key = format!("window:{}", window.id.0);
+        let hover_multiplier = hover_scale(state, &hover_key);
+        let dragged = drag_is_active(state)
+            && matches!(state.drag_source.as_ref(), Some(DragSource::Running { window_id, .. }) if *window_id == window.id.0);
+        let item_alpha = visual_alpha * if dragged { 0.34 } else { 1.0 };
+        let item: Element<'_, Message> = icon_path.as_ref()
+            .map(|path| icon_element(path, icon_size * icon_scale, item_alpha))
+            .unwrap_or_else(|| text(name).size(12).style(move |theme: &iced::Theme| iced::widget::text::Style { color: Some(alpha(theme.palette().text, item_alpha)) }).into());
+        let item: Element<'_, Message> = iced::widget::Float::new(item).scale(hover_multiplier).into();
+        let scaled_icon_size = icon_size * icon_scale;
+        let item = container(item)
+            .width(Length::Fixed(scaled_icon_size))
+            .height(Length::Fixed(scaled_icon_size))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center);
+        let (indicator_width, indicator_height, indicator_radius) = indicator_metrics(state.config.dock.indicator_style, icon_size, window.is_focused);
+        let indicator = container(text(""))
+            .width(Length::Fixed(indicator_width))
+            .height(Length::Fixed(indicator_height))
+            .style(move |_theme: &iced::Theme| iced::widget::container::Style {
+                background: Some(iced::Background::Color(if window.is_focused {
+                    alpha(Color::from_rgb(0.47, 0.84, 1.0), item_alpha)
+                } else {
+                    alpha(Color::from_rgba(1.0, 1.0, 1.0, 0.48), item_alpha)
+                })),
+                border: iced::Border { radius: indicator_radius.into(), ..Default::default() },
+                ..Default::default()
+            });
+        let desktop_file = app.map(|app| app.desktop_file.clone());
+        bar.push(iced::widget::mouse_area(button(column![item, indicator].align_x(Alignment::Center).spacing(3))
+            .padding(button_padding)
+            .style(move |theme, status| application_button_style(theme, status, window.is_focused, item_alpha)))
+            .on_press(Message::BeginDrag(DragSource::Running { desktop_file: desktop_file.clone(), window_id: window.id.0 }))
+            .on_enter(Message::DockItemHovered(hover_key))
+            .on_exit(Message::DockItemHoverLeft)
+            .on_right_press(Message::ShowWindowMenu { id: window.id.0, desktop_file }))
+    });
+    let items = if has_running_windows {
+        let separator: Element<'_, Message> = container(text(""))
+            .width(Length::Fixed(1.0))
+            .height(Length::Fixed(icon_size + button_padding * 2.0 + 6.0))
+            .style(|_theme: &iced::Theme| iced::widget::container::Style {
+                background: Some(iced::Background::Color(Color::from_rgba(
+                    0.76, 0.80, 0.88, 0.36,
+                ))),
+                ..Default::default()
+            })
+            .into();
+        row![pinned, separator, running]
+            .align_y(Alignment::Center)
+            .spacing(spacing)
+    } else {
+        row![pinned].align_y(Alignment::Center).spacing(spacing)
+    };
+    let items = container(items).width(Length::Shrink).padding(Padding {
+        top: 8.0,
+        bottom: 8.0,
+        ..Padding::ZERO
+    });
+    let horizontal_scrollbar = if state.config.dock.scrollbar == config::ScrollbarMode::Hidden {
+        scrollable::Scrollbar::hidden()
+    } else {
+        scrollable::Scrollbar::new()
+            .width(6.0)
+            .scroller_width(5.0)
+            .margin(1.0)
+    };
+    let pill_contents = scrollable(items)
+        .direction(scrollable::Direction::Horizontal(horizontal_scrollbar))
+        .id("dock-scroll")
+        .on_scroll(|viewport| Message::DockScrollChanged(viewport.absolute_offset().x))
+        .style(dock_scrollbar_style)
+        .width(Length::Fixed(f32::from(
+            dock_input_width(state).saturating_sub(26),
+        )));
+    let padded_pill_contents = container(pill_contents).padding(Padding {
+        left: 12.0,
+        right: 12.0,
+        ..Padding::ZERO
+    });
+    let dock_config = &state.config.dock;
+    let background_start = alpha(
+        config_color(&dock_config.background_color),
+        f32::from(dock_config.opacity_percent) / 100.0 * visual_alpha,
+    );
+    let background_end = alpha(
+        config_color(&dock_config.background_end_color),
+        f32::from(dock_config.opacity_percent) / 100.0 * visual_alpha,
+    );
+    let dock_background = match dock_config.background_mode {
+        config::BackgroundMode::Solid => iced::Background::Color(background_start),
+        config::BackgroundMode::LinearGradient => iced::Background::from(
+            iced::gradient::Linear::new(Radians(
+                f32::from(dock_config.background_angle_deg).to_radians(),
+            ))
+            .add_stop(0.0, background_start)
+            .add_stop(1.0, background_end),
+        ),
+    };
+    let border_color = alpha(config_color(&dock_config.border_color), visual_alpha);
+    let border_width = f32::from(dock_config.border_width);
+    let pill = container(padded_pill_contents)
+        .style(move |theme: &iced::Theme| iced::widget::container::Style {
+            background: Some(dock_background),
+            text_color: Some(alpha(theme.palette().text, visual_alpha)),
+            border: iced::Border {
+                radius: f32::from(dock_config.corner_radius).into(),
+                width: 0.0,
+                color: border_color,
+            },
+            ..Default::default()
+        })
+        .padding(2)
+        .width(Length::Shrink);
+    let bordered_pill = stack![
+        pill,
+        iced::widget::canvas(PillBorderCanvas {
+            style: dock_config.border_style,
+            width: border_width,
+            color: border_color,
+            radius: f32::from(dock_config.corner_radius),
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+    ];
+    let measured_pill =
+        iced::widget::sensor::Sensor::new(bordered_pill).on_resize(|size| Message::PillMeasured {
+            width: size.width.ceil() as u32,
+            height: size.height.ceil() as u32,
+        });
+    let dock_inset = f32::from(state.config.dock.inset_px);
+    let full_surface = container(measured_pill)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::End)
+        .padding(Padding {
+            top: geometry_surface_height(state) as f32 * slide_progress * 2.0,
+            bottom: dock_inset,
+            ..Padding::ZERO
+        });
+    let dock_surface: Element<'_, Message> = iced::widget::sensor::Sensor::new(full_surface)
+        .on_resize(|size| Message::SurfaceMeasured {
+            width: size.width.floor() as u32,
+            height: size.height.floor() as u32,
+        })
+        .into();
+    let mut layers = stack![dock_surface];
+    if state.picker_open || state.settings_open {
+        let picker_overlay = if state.context_target.is_some() {
+            let (left, top, _, _) = context_popup_rect(state);
+            container(context_menu_view(state))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Start)
+                .align_y(Alignment::Start)
+                .padding(Padding {
+                    left,
+                    top,
+                    ..Padding::ZERO
+                })
+        } else {
+            let picker_left = picker_anchor_left(state);
+            container(picker_view(state))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Start)
+                .align_y(Alignment::End)
+                .padding(Padding {
+                    left: picker_left,
+                    bottom: dock_height_from_config(&state.config.dock) as f32 + dock_inset + 5.0,
+                    ..Padding::ZERO
+                })
+        };
+        layers = layers.push(picker_overlay);
+    }
+    if let Some(picker) = state.color_picker.as_ref() {
+        let (left, top) = color_picker_rect(state);
+        let color_overlay = container(color_picker_view(picker))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Start)
+            .align_y(Alignment::Start)
+            .padding(Padding {
+                left,
+                top,
+                ..Padding::ZERO
+            });
+        layers = layers.push(color_overlay);
+    }
+    if let Some(ghost) = drag_ghost_view(state) {
+        layers = layers.push(ghost);
+    }
+    layers.width(Length::Fill).height(Length::Fill).into()
+}

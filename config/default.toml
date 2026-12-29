@@ -1,0 +1,30 @@
+[dock]
+position = "bottom"
+orientation = "horizontal"
+scrollbar = "hidden"
+indicator_style = "pill"
+background_mode = "linear-gradient"
+background_end_color = "#172b45"
+background_angle_deg = 135
+max_width = 1100
+icon_size = 38
+spacing = 5
+padding = 5
+inset_px = 8
+corner_radius = 16
+opacity_percent = 92
+background_color = "#0b0f16"
+border_width = 1
+border_style = "solid"
+border_color = "#78d6ff4d"
+hover_scale_percent = 115
+hover_animation_ms = 140
+
+[behavior]
+visibility = "auto-hide"
+animation_style = "slide"
+show_delay_ms = 120
+hide_delay_ms = 600
+animation_duration_ms = 220
+trigger_thickness_px = 12
+workspace_mode = "active-workspace"
