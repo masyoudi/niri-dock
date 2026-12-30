@@ -146,7 +146,7 @@ mod tests {
     use crate::domain::{WindowId, WorkspaceId};
 
     use super::{parse_snapshot_windows, parse_snapshot_workspaces, parse_wire_event};
-    use crate::niri::CompositorEvent;
+    use crate::niri::events::CompositorEvent;
 
     #[test]
     fn parses_snapshot_payloads_from_niri_shapes() {

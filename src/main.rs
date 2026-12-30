@@ -9,8 +9,10 @@ use iced::widget::operation;
 use iced::widget::{container, image, scrollable, text};
 use iced::{Alignment, Color, Element, Length, Padding, Subscription, Task};
 use iced_exwlshell::actions::RegionActionCB;
-use iced_exwlshell::build_pattern::layershell::application;
-use iced_exwlshell::reexport::{Anchor, Layer, LayerSize, Margin};
+use iced_exwlshell::build_pattern::daemon;
+use iced_exwlshell::reexport::{
+    Anchor, KeyboardInteractivity, Layer, LayerSize, Margin, NewLayerShellSettings, OutputOption,
+};
 use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -30,11 +32,13 @@ use app::{
     SettingsChange, SettingsChoiceOption, SettingsChoiceTarget, SettingsFocusTarget,
     SettingsInputTarget, SettingsSliderTarget, schedule_hide, subscription, update,
 };
-use ui::{context_item_anchor, dock_view as view, *};
+use ui::{context_item_anchor, dock_view, popup_view, *};
 
 const APP_LIST_ID: &str = "picker-app-list";
 const COLOR_PICKER_WIDTH: f32 = 312.0;
 const COLOR_PICKER_HEIGHT: f32 = 300.0;
+const POPUP_SURFACE_EXTRA_HEIGHT: u32 = 468;
+const COLOR_PICKER_SURFACE_EXTRA_HEIGHT: u32 = COLOR_PICKER_HEIGHT as u32 + 8;
 static ICON_RESOLUTION_CACHE: OnceLock<std::sync::Mutex<HashMap<String, Option<PathBuf>>>> =
     OnceLock::new();
 
@@ -61,10 +65,8 @@ fn discover_applications() -> Vec<DesktopApp> {
         {
             matching_app_ids.push(wm_class.to_string());
         }
-        let (icon_path, themed_icon_names) = app_info
-            .icon()
-            .map(resolve_gio_icon)
-            .unwrap_or_default();
+        let (icon_path, themed_icon_names) =
+            app_info.icon().map(resolve_gio_icon).unwrap_or_default();
         let search_name = name.to_lowercase();
         let search_desktop_file = desktop_file.to_lowercase();
         by_id.entry(desktop_file.clone()).or_insert(DesktopApp {
@@ -94,7 +96,14 @@ fn resolve_gio_icon(icon: gio::Icon) -> (Option<PathBuf>, Vec<String>) {
         return (Some(path), Vec::new());
     }
     if let Ok(themed_icon) = icon.downcast::<gio::ThemedIcon>() {
-        return (None, themed_icon.names().iter().map(|name| name.to_string()).collect());
+        return (
+            None,
+            themed_icon
+                .names()
+                .iter()
+                .map(|name| name.to_string())
+                .collect(),
+        );
     }
     (None, Vec::new())
 }
@@ -141,13 +150,9 @@ fn toggle_context_menu(state: &mut PickerSpike, target: ContextTarget) -> Task<M
     state.picker_open = !target_is_open;
     state.settings_open = false;
     state.dock_visible = true;
-    state.pointer_inside_dock = if target_is_open {
-        state
-            .pointer_position
-            .is_some_and(|(x, y)| pointer_is_over_pill(state, x, y))
-    } else {
-        true
-    };
+    let (inside_dock, inside_trigger) = pointer_over_dock_area(state);
+    state.pointer_inside_dock = inside_dock;
+    state.pointer_inside_trigger = inside_trigger;
     state.hide_generation = state.hide_generation.wrapping_add(1);
     if let Some(id) = state.surface_id {
         let region = Task::done(input_region_message(id, state, true));
@@ -387,8 +392,9 @@ fn apply_settings_draft(state: &mut PickerSpike) -> Task<Message> {
     state.auto_hide = state.config.behavior.visibility == VisibilityMode::AutoHide;
     state.show_generation = state.show_generation.wrapping_add(1);
     state.hide_generation = state.hide_generation.wrapping_add(1);
-    state.pointer_inside_trigger = false;
-    state.pointer_inside_dock = state.settings_open || state.picker_open;
+    let (inside_dock, inside_trigger) = pointer_over_dock_area(state);
+    state.pointer_inside_dock = inside_dock;
+    state.pointer_inside_trigger = inside_trigger;
     state.dock_visible = !state.auto_hide || state.settings_open || state.picker_open;
     state.visibility_progress = if state.dock_visible { 1.0 } else { 0.0 };
     state.visibility_animation = visibility_animation(
@@ -546,14 +552,72 @@ fn dock_input_width(state: &PickerSpike) -> u16 {
 }
 
 fn dock_surface_height(state: &PickerSpike) -> u32 {
-    dock_height_from_config(&state.config.dock)
-        .saturating_add(u32::from(state.config.dock.inset_px))
-        .saturating_add(468)
-        .saturating_add(COLOR_PICKER_HEIGHT as u32 + 8)
+    dock_pill_height(&state.config.dock).saturating_add(u32::from(state.config.dock.inset_px))
 }
 
-fn geometry_surface_height(state: &PickerSpike) -> u32 {
+fn popup_surface_height(state: &PickerSpike) -> u32 {
+    dock_surface_height(state)
+        .saturating_add(POPUP_SURFACE_EXTRA_HEIGHT)
+        .saturating_add(COLOR_PICKER_SURFACE_EXTRA_HEIGHT)
+}
+
+fn popup_blocks_input(state: &PickerSpike) -> bool {
+    state.picker_open
+        || state.settings_open
+        || state.color_picker.is_some()
+        || state.context_target.is_some()
+}
+
+fn popup_surface_needed(state: &PickerSpike) -> bool {
+    popup_blocks_input(state) || state.drag_source.is_some()
+}
+
+fn popup_keyboard_interactivity(state: &PickerSpike) -> KeyboardInteractivity {
+    if popup_blocks_input(state) {
+        KeyboardInteractivity::Exclusive
+    } else {
+        KeyboardInteractivity::None
+    }
+}
+
+fn popup_layer_settings(state: &PickerSpike) -> NewLayerShellSettings {
+    let output_option = state
+        .config
+        .behavior
+        .monitor
+        .clone()
+        .map(OutputOption::OutputName)
+        .unwrap_or(OutputOption::LastOutput);
+    let keyboard_interactivity = popup_keyboard_interactivity(state);
+    NewLayerShellSettings {
+        size: LayerSize::fill_width(popup_surface_height(state)),
+        layer: Layer::Overlay,
+        anchor: Anchor::Bottom,
+        exclusive_zone: Some(-1),
+        margin: Some(Margin::default()),
+        keyboard_interactivity,
+        output_option,
+        events_transparent: true,
+        namespace: Some(namespace()),
+        ..Default::default()
+    }
+}
+
+fn focus_popup_widget(state: &mut PickerSpike, id: &'static str) -> Task<Message> {
+    if state.popup_surface_ready {
+        operation::focus(id)
+    } else {
+        state.pending_popup_focus = Some(id);
+        Task::none()
+    }
+}
+
+fn dock_geometry_height(state: &PickerSpike) -> u32 {
     effective_surface_height(state.surface_height, dock_surface_height(state))
+}
+
+fn popup_geometry_height(state: &PickerSpike) -> u32 {
+    popup_surface_height(state)
 }
 
 fn effective_surface_height(measured: u32, requested: u32) -> u32 {
@@ -575,7 +639,7 @@ fn pointer_is_over_pill(state: &PickerSpike, x: f32, y: f32) -> bool {
     } else {
         u32::from(dock_input_width(state))
     }) as f32;
-    let surface_height = geometry_surface_height(state) as f32;
+    let surface_height = dock_geometry_height(state) as f32;
     let pill_height = if state.pill_height > 0 {
         state.pill_height as f32
     } else {
@@ -592,16 +656,32 @@ fn edge_trigger_height(state: &PickerSpike) -> u32 {
 }
 
 fn pointer_is_in_trigger(state: &PickerSpike, y: f32) -> bool {
-    pointer_is_in_trigger_at(
-        y,
-        geometry_surface_height(state),
-        edge_trigger_height(state),
-    )
+    pointer_is_in_trigger_at(y, dock_geometry_height(state), edge_trigger_height(state))
 }
 
 fn pointer_is_in_trigger_at(y: f32, surface_height: u32, trigger_height: u32) -> bool {
     let surface_height = surface_height as f32;
     y >= (surface_height - trigger_height as f32).max(0.0) && y <= surface_height
+}
+
+fn pointer_over_dock_area(state: &PickerSpike) -> (bool, bool) {
+    let (position, surface_height) =
+        if state.popup_surface_id.is_some() && state.pointer_surface == state.popup_surface_id {
+            (state.popup_pointer_position, popup_geometry_height(state))
+        } else if state.surface_id.is_some() && state.pointer_surface == state.surface_id {
+            (state.pointer_position, dock_geometry_height(state))
+        } else {
+            return (false, false);
+        };
+    let Some((x, y)) = position else {
+        return (false, false);
+    };
+    let dock_height = dock_geometry_height(state) as f32;
+    let y_in_dock = dock_height - (surface_height as f32 - y);
+    (
+        pointer_is_over_pill(state, x, y_in_dock),
+        pointer_is_in_trigger(state, y_in_dock),
+    )
 }
 
 fn pin_drop_slot(state: &PickerSpike, x: f32, y: f32) -> Option<usize> {
@@ -656,11 +736,6 @@ fn dock_exclusive_zone(state: &PickerSpike) -> i32 {
 
 fn dock_geometry_task(state: &PickerSpike, id: iced::window::Id) -> Task<Message> {
     Task::batch([
-        Task::done(Message::LayoutChange {
-            id,
-            anchor: Anchor::Bottom,
-            size: LayerSize::fill_width(dock_surface_height(state)),
-        }),
         Task::done(input_region_message(id, state, state.dock_visible)),
         Task::done(Message::ExclusiveZoneChange {
             id,
@@ -683,19 +758,12 @@ fn input_region_message(id: iced::window::Id, state: &PickerSpike, dock_visible:
     };
     let configured_trigger_height = edge_trigger_height(state).min(i32::MAX as u32) as i32;
     let dock_inset = i32::from(state.config.dock.inset_px);
-    let popup_open = state.picker_open || state.settings_open;
     let auto_hide = state.auto_hide;
     Message::SetInputRegion {
         id,
         callback: RegionActionCB::new(move |region| {
             let width = region.surface_width() as i32;
             let height = region.surface_height() as i32;
-            if dock_visible && popup_open {
-                // Keep the expanded layer surface interactive so an ignored
-                // click outside the panel can dismiss the picker.
-                let _ = region.add(0, 0, width, height);
-                return;
-            }
             if dock_visible {
                 let region_width = width.min(measured_width);
                 let region_height = height.min(measured_height);
@@ -720,6 +788,45 @@ fn input_region_message(id: iced::window::Id, state: &PickerSpike, dock_visible:
     }
 }
 
+fn popup_input_region_message(id: iced::window::Id, state: &PickerSpike) -> Message {
+    let blocks_input = popup_blocks_input(state);
+    let pill_width = if state.pill_width > 0 {
+        state.pill_width
+    } else {
+        u32::from(dock_input_width(state))
+    };
+    let pill_height = if state.pill_height > 0 {
+        state.pill_height
+    } else {
+        dock_height_from_config(&state.config.dock)
+    };
+    let dock_inset = i32::from(state.config.dock.inset_px);
+    Message::SetInputRegion {
+        id,
+        callback: RegionActionCB::new(move |region| {
+            if !blocks_input {
+                return;
+            }
+            let width = region.surface_width() as i32;
+            let height = region.surface_height() as i32;
+            if width <= 0 || height <= 0 {
+                return;
+            }
+            let _ = region.add(0, 0, width, height);
+            let pill_width = pill_width.min(i32::MAX as u32) as i32;
+            let pill_height = pill_height.min(i32::MAX as u32) as i32;
+            if pill_width > 0 && pill_height > 0 {
+                let left = (width - pill_width).max(0) / 2;
+                let top = height
+                    .saturating_sub(pill_height)
+                    .saturating_sub(dock_inset)
+                    .max(0);
+                let _ = region.subtract(left, top, pill_width, pill_height);
+            }
+        }),
+    }
+}
+
 fn config_path_display() -> String {
     config::config_path()
         .map(|path| path.display().to_string())
@@ -737,21 +844,34 @@ fn style(_state: &PickerSpike, theme: &iced::Theme) -> iced::theme::Style {
     }
 }
 
+fn view(state: &PickerSpike, window: iced::window::Id) -> Element<'_, Message> {
+    if state.popup_surface_id == Some(window) {
+        popup_view(state)
+    } else if state.surface_id == Some(window) {
+        dock_view(state)
+    } else {
+        container(text(""))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+}
+
 fn main() -> Result<(), iced_exwlshell::Error> {
     eprintln!("Niri Dock config: {}", config_path_display());
     let initial_config = config::load_user_config().unwrap_or_default();
     let initial_dock_height = dock_height_from_config(&initial_config.dock);
-    let initial_surface_height = initial_dock_height
-        .saturating_add(u32::from(initial_config.dock.inset_px))
-        .saturating_add(468 + COLOR_PICKER_HEIGHT as u32 + 8);
+    let initial_surface_height = dock_pill_height(&initial_config.dock)
+        .saturating_add(u32::from(initial_config.dock.inset_px));
     let initial_exclusive_zone = if initial_config.behavior.visibility == VisibilityMode::AutoHide {
         -1
     } else {
         initial_dock_height.saturating_add(u32::from(initial_config.dock.inset_px)) as i32
     };
-    application(PickerSpike::default, namespace, update, view)
+    daemon(PickerSpike::default, namespace, update, view)
         .subscription(subscription)
         .style(style)
+        .on_new_shell(|info| Some(Message::ShellCreated(info.window)))
         .wl_settings(ExWlSettings {
             layer_settings: LayerShellSettings {
                 size: LayerSize::fill_width(initial_surface_height),

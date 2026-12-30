@@ -120,7 +120,7 @@ pub(crate) fn context_popup_rect(state: &PickerSpike) -> (f32, f32, f32, f32) {
     let width = 280.0;
     let height = 140.0;
     let surface_width = state.surface_width as f32;
-    let surface_height = geometry_surface_height(state) as f32;
+    let surface_height = popup_geometry_height(state) as f32;
     let dock_top = surface_height
         - dock_height_from_config(&state.config.dock) as f32
         - f32::from(state.config.dock.inset_px);
@@ -154,7 +154,7 @@ fn anchored_popup_rect(
 pub(crate) fn context_item_anchor(state: &PickerSpike, target: &ContextTarget) -> (f32, f32) {
     let surface_width = state.surface_width as f32;
     let dock_left = (surface_width - state.pill_width as f32).max(0.0) / 2.0;
-    let dock_top = geometry_surface_height(state) as f32
+    let dock_top = popup_geometry_height(state) as f32
         - state.pill_height as f32
         - f32::from(state.config.dock.inset_px);
     let icon_size = f32::from(state.config.dock.icon_size);

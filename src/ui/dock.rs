@@ -42,7 +42,11 @@ fn dock_scrollbar_style(theme: &iced::Theme, status: scrollable::Status) -> scro
 }
 
 pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
-    if state.auto_hide && !state.dock_visible && !state.niri_state.overview_open {
+    if state.auto_hide
+        && !state.dock_visible
+        && !state.niri_state.overview_open
+        && state.warmup_ready
+    {
         let hidden_surface = container(text("")).width(Length::Fill).height(Length::Fill);
         return iced::widget::sensor::Sensor::new(hidden_surface)
             .on_resize(|size| Message::SurfaceMeasured {
@@ -53,8 +57,15 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
     }
 
     let icon_size = f32::from(state.config.dock.icon_size);
-    let (visual_alpha, icon_scale, slide_progress) = visibility_visuals(state);
-    let apps_icon_size = (icon_size * 2.0 / 3.0).max(16.0) * icon_scale;
+    // Draw the full dock once invisibly at startup so lazy SVG/image
+    // initialization does not stall the first show animation.
+    let warming = state.auto_hide && !state.dock_visible && !state.warmup_ready;
+    let (mut visual_alpha, mut slide_progress) = visibility_visuals(state);
+    if warming {
+        visual_alpha = 0.0;
+        slide_progress = 0.0;
+    }
+    let apps_icon_size = (icon_size * 2.0 / 3.0).max(16.0);
     let apps_hover_scale = hover_scale(state, "apps-grid");
     let apps_icon = iced::widget::svg(iced::widget::svg::Handle::from_memory(include_bytes!(
         "../../assets/apps-grid.svg"
@@ -122,13 +133,12 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
         let hover_key = pin.desktop_file.clone();
         let hover_multiplier = hover_scale(state, &hover_key);
         let item: Element<'_, Message> = icon_path.as_ref()
-            .map(|path| icon_element(path, icon_size * icon_scale, item_alpha))
+            .map(|path| icon_element(path, icon_size, item_alpha))
             .unwrap_or_else(|| text(name).size(12).style(move |theme: &iced::Theme| iced::widget::text::Style { color: Some(alpha(theme.palette().text, item_alpha)) }).into());
         let item: Element<'_, Message> = iced::widget::Float::new(item).scale(hover_multiplier).into();
-        let scaled_icon_size = icon_size * icon_scale;
         let item = container(item)
-            .width(Length::Fixed(scaled_icon_size))
-            .height(Length::Fixed(scaled_icon_size))
+            .width(Length::Fixed(icon_size))
+            .height(Length::Fixed(icon_size))
             .align_x(Alignment::Center)
             .align_y(Alignment::Center);
         let pin_window = crate::matching_window_for_pin(state, &pin.desktop_file);
@@ -175,13 +185,12 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
             && matches!(state.drag_source.as_ref(), Some(DragSource::Running { window_id, .. }) if *window_id == window.id.0);
         let item_alpha = visual_alpha * if dragged { 0.34 } else { 1.0 };
         let item: Element<'_, Message> = icon_path.as_ref()
-            .map(|path| icon_element(path, icon_size * icon_scale, item_alpha))
+            .map(|path| icon_element(path, icon_size, item_alpha))
             .unwrap_or_else(|| text(name).size(12).style(move |theme: &iced::Theme| iced::widget::text::Style { color: Some(alpha(theme.palette().text, item_alpha)) }).into());
         let item: Element<'_, Message> = iced::widget::Float::new(item).scale(hover_multiplier).into();
-        let scaled_icon_size = icon_size * icon_scale;
         let item = container(item)
-            .width(Length::Fixed(scaled_icon_size))
-            .height(Length::Fixed(scaled_icon_size))
+            .width(Length::Fixed(icon_size))
+            .height(Length::Fixed(icon_size))
             .align_x(Alignment::Center)
             .align_y(Alignment::Center);
         let (indicator_width, indicator_height, indicator_radius) = indicator_metrics(state.config.dock.indicator_style, icon_size, window.is_focused);
@@ -300,13 +309,15 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
             height: size.height.ceil() as u32,
         });
     let dock_inset = f32::from(state.config.dock.inset_px);
-    let full_surface = container(measured_pill)
+    let slide_offset = dock_geometry_height(state) as f32 * slide_progress;
+    let sliding_pill = iced::widget::Float::new(measured_pill)
+        .translate(move |_, _| iced::Vector::new(0.0, slide_offset));
+    let full_surface = container(sliding_pill)
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(Alignment::Center)
         .align_y(Alignment::End)
         .padding(Padding {
-            top: geometry_surface_height(state) as f32 * slide_progress * 2.0,
             bottom: dock_inset,
             ..Padding::ZERO
         });
@@ -316,7 +327,14 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
             height: size.height.floor() as u32,
         })
         .into();
-    let mut layers = stack![dock_surface];
+    stack![dock_surface]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+pub(crate) fn popup_view(state: &PickerSpike) -> Element<'_, Message> {
+    let mut layers = stack![container(text("")).width(Length::Fill).height(Length::Fill)];
     if state.picker_open || state.settings_open {
         let picker_overlay = if state.context_target.is_some() {
             let (left, top, _, _) = context_popup_rect(state);
@@ -339,7 +357,9 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
                 .align_y(Alignment::End)
                 .padding(Padding {
                     left: picker_left,
-                    bottom: dock_height_from_config(&state.config.dock) as f32 + dock_inset + 5.0,
+                    bottom: dock_height_from_config(&state.config.dock) as f32
+                        + f32::from(state.config.dock.inset_px)
+                        + 5.0,
                     ..Padding::ZERO
                 })
         };

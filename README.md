@@ -143,7 +143,7 @@ match_app_ids = ["firefox"]
 | Key | Values and effect |
 | --- | --- |
 | `visibility` | `"auto-hide"` or `"always-visible"`. |
-| `animation_style` | `"fade"`, `"slide"`, `"fade-slide"`, or `"scale-fade"`. |
+| `animation_style` | `"fade"` or `"slide"`. |
 | `show_delay_ms` | Auto-hide reveal delay, up to 10,000 ms. |
 | `hide_delay_ms` | Hide delay after leaving the dock, up to 60,000 ms. |
 | `animation_duration_ms` | Show/hide animation duration, up to 10,000 ms. |

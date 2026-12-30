@@ -156,7 +156,7 @@ mod tests {
     use crate::domain::{Window, WindowId, Workspace, WorkspaceId};
 
     use super::NiriState;
-    use crate::niri::CompositorEvent;
+    use crate::niri::events::CompositorEvent;
 
     fn window(id: u64, focused: bool) -> Window {
         Window {
@@ -184,6 +184,7 @@ mod tests {
     #[test]
     fn window_updates_are_upserts_and_close_is_idempotent() {
         let mut state = NiriState {
+            overview_open: false,
             windows: vec![window(7, false)],
             workspaces: vec![workspace(1)],
         };
@@ -212,6 +213,7 @@ mod tests {
     #[test]
     fn workspace_activation_changes_active_state_only_on_its_output() {
         let mut state = NiriState {
+            overview_open: false,
             workspaces: vec![
                 workspace(1),
                 Workspace {

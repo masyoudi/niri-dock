@@ -157,8 +157,6 @@ pub enum VisibilityMode {
 pub enum AnimationStyle {
     Fade,
     Slide,
-    FadeSlide,
-    ScaleFade,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

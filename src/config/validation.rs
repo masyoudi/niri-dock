@@ -50,7 +50,7 @@ mod tests {
 
     #[test]
     fn checked_in_default_file_parses_and_matches_builtin_defaults() {
-        let config = Config::parse_and_validate(include_str!("../../../../config/default.toml"))
+        let config = Config::parse_and_validate(include_str!("../../config/default.toml"))
             .expect("checked-in default config should parse");
 
         assert_eq!(config, Config::default());

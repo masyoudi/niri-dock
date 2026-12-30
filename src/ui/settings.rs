@@ -241,16 +241,6 @@ pub(crate) fn settings_view(state: &PickerSpike) -> Element<'_, Message> {
                     SettingsChange::Animation(AnimationStyle::Slide),
                     draft.behavior.animation_style == AnimationStyle::Slide,
                 ),
-                (
-                    "Fade + slide",
-                    SettingsChange::Animation(AnimationStyle::FadeSlide),
-                    draft.behavior.animation_style == AnimationStyle::FadeSlide,
-                ),
-                (
-                    "Scale + fade",
-                    SettingsChange::Animation(AnimationStyle::ScaleFade),
-                    draft.behavior.animation_style == AnimationStyle::ScaleFade,
-                ),
             ],
         ))
         .push(settings_choice_row(
@@ -514,14 +504,6 @@ pub(crate) fn settings_choice_options(
         SettingsChoiceTarget::Animation => vec![
             ("Fade", SettingsChange::Animation(AnimationStyle::Fade)),
             ("Slide", SettingsChange::Animation(AnimationStyle::Slide)),
-            (
-                "Fade + slide",
-                SettingsChange::Animation(AnimationStyle::FadeSlide),
-            ),
-            (
-                "Scale + fade",
-                SettingsChange::Animation(AnimationStyle::ScaleFade),
-            ),
         ],
         SettingsChoiceTarget::Workspaces => vec![
             (
@@ -561,8 +543,6 @@ pub(crate) fn selected_settings_choice(draft: &Config, target: SettingsChoiceTar
         SettingsChoiceTarget::Animation => match draft.behavior.animation_style {
             AnimationStyle::Fade => 0,
             AnimationStyle::Slide => 1,
-            AnimationStyle::FadeSlide => 2,
-            AnimationStyle::ScaleFade => 3,
         },
         SettingsChoiceTarget::Workspaces => {
             usize::from(draft.behavior.workspace_mode == WorkspaceMode::AllWorkspaces)

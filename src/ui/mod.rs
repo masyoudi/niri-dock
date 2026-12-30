@@ -4,7 +4,7 @@ mod popups;
 mod settings;
 mod widgets;
 
-pub(crate) use dock::view as dock_view;
+pub(crate) use dock::{popup_view, view as dock_view};
 pub(crate) use picker::PICKER_ROW_PITCH;
 pub(crate) use popups::{context_item_anchor, context_popup_rect};
 pub(crate) use settings::{

@@ -62,7 +62,7 @@ pub(crate) fn picker_anchor_left(state: &PickerSpike) -> f32 {
 }
 
 pub(crate) fn color_picker_rect(state: &PickerSpike) -> (f32, f32) {
-    let surface_height = geometry_surface_height(state) as f32;
+    let surface_height = popup_geometry_height(state) as f32;
     let popup_top = (surface_height
         - dock_height_from_config(&state.config.dock) as f32
         - f32::from(state.config.dock.inset_px)
@@ -412,7 +412,10 @@ pub(crate) fn drag_ghost_view(state: &PickerSpike) -> Option<Element<'_, Message
     if !drag_is_active(state) {
         return None;
     }
-    let (x, y) = state.pointer_position?;
+    let (x, dock_y) = state.pointer_position?;
+    let dock_height = dock_geometry_height(state) as f32;
+    let popup_height = popup_geometry_height(state) as f32;
+    let y = dock_y + (popup_height - dock_height).max(0.0);
     let desktop_file = match source {
         DragSource::Pin(desktop_file) => Some(desktop_file),
         DragSource::Running { desktop_file, .. } => desktop_file.as_ref(),
@@ -476,7 +479,7 @@ pub(crate) fn drag_ghost_view(state: &PickerSpike) -> Option<Element<'_, Message
             ..Default::default()
         });
     let left = (x - 25.0).clamp(0.0, (state.surface_width as f32 - 50.0).max(0.0));
-    let top = (y - 25.0).clamp(0.0, (state.surface_height as f32 - 50.0).max(0.0));
+    let top = (y - 25.0).clamp(0.0, (popup_height - 50.0).max(0.0));
     Some(
         container(card)
             .width(Length::Fill)
@@ -537,13 +540,11 @@ pub(crate) fn indicator_metrics(
     }
 }
 
-pub(crate) fn visibility_visuals(state: &PickerSpike) -> (f32, f32, f32) {
+pub(crate) fn visibility_visuals(state: &PickerSpike) -> (f32, f32) {
     let progress = state.visibility_progress.clamp(0.0, 1.0);
     match state.config.behavior.animation_style {
-        config::AnimationStyle::Fade => (progress, 1.0, 0.0),
-        config::AnimationStyle::Slide => (1.0, 1.0, 1.0 - progress),
-        config::AnimationStyle::FadeSlide => (progress, 1.0, 1.0 - progress),
-        config::AnimationStyle::ScaleFade => (progress, 0.82 + 0.18 * progress, 0.0),
+        config::AnimationStyle::Fade => (progress, 0.0),
+        config::AnimationStyle::Slide => (1.0, 1.0 - progress),
     }
 }
 

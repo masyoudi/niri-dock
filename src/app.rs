@@ -189,6 +189,11 @@ pub(super) struct PickerSpike {
     pub(super) show_generation: u64,
     pub(super) hide_generation: u64,
     pub(super) surface_id: Option<iced::window::Id>,
+    pub(super) popup_surface_id: Option<iced::window::Id>,
+    pub(super) popup_surface_ready: bool,
+    pub(super) pending_popup_focus: Option<&'static str>,
+    pub(super) popup_pointer_position: Option<(f32, f32)>,
+    pub(super) pointer_surface: Option<iced::window::Id>,
     pub(super) dock_scroll_offset: f32,
     pub(super) picker_scroll_offset: f32,
     pub(super) picker_viewport_height: f32,
@@ -197,6 +202,7 @@ pub(super) struct PickerSpike {
     pub(super) surface_width: u32,
     pub(super) surface_height: u32,
     pub(super) visibility_progress: f32,
+    pub(super) warmup_ready: bool,
     pub(super) visibility_animation: iced::animation::Animation<bool>,
     pub(super) context_target: Option<ContextTarget>,
     pub(super) context_anchor: Option<(f32, f32)>,
@@ -253,6 +259,11 @@ impl Default for PickerSpike {
             show_generation: 0,
             hide_generation: 0,
             surface_id: None,
+            popup_surface_id: None,
+            popup_surface_ready: false,
+            pending_popup_focus: None,
+            popup_pointer_position: None,
+            pointer_surface: None,
             dock_scroll_offset: 0.0,
             picker_scroll_offset: 0.0,
             picker_viewport_height: 360.0,
@@ -261,6 +272,7 @@ impl Default for PickerSpike {
             surface_width: 0,
             surface_height: 0,
             visibility_progress: if dock_visible { 1.0 } else { 0.0 },
+            warmup_ready: false,
             visibility_animation,
             context_target: None,
             context_anchor: None,
@@ -344,6 +356,8 @@ pub(super) enum Message {
     },
     CloseWindow(u64),
     FocusWindow(u64),
+    ShellCreated(iced::window::Id),
+    WindowClosed(iced::window::Id),
     IpcActionFinished(Result<(), String>),
     NiriUpdate(niri::IpcUpdate),
     DockScrollChanged(f32),
@@ -377,7 +391,106 @@ use std::sync::{Arc, Mutex, OnceLock};
 static DEBUG_NIRI_EVENTS: OnceLock<bool> = OnceLock::new();
 
 pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message> {
+    let previous_dock_height = dock_surface_height(state);
+    let previous_popup_height = popup_surface_height(state);
+    let previous_popup_blocks = popup_blocks_input(state);
+
+    let mut task = update_message(state, message);
+
+    let dock_height = dock_surface_height(state);
+    if previous_dock_height != dock_height
+        && let Some(id) = state.surface_id
+    {
+        task = Task::batch([
+            task,
+            Task::done(Message::LayoutChange {
+                id,
+                anchor: Anchor::Bottom,
+                size: LayerSize::fill_width(dock_height),
+            }),
+        ]);
+    }
+
+    let popup_height = popup_surface_height(state);
+    let popup_blocks = popup_blocks_input(state);
+    if popup_surface_needed(state) {
+        if state.popup_surface_id.is_none() {
+            let id = iced::window::Id::unique();
+            state.popup_surface_id = Some(id);
+            state.popup_surface_ready = false;
+            state.popup_pointer_position = None;
+            let settings = popup_layer_settings(state);
+            return Task::batch([task, Task::done(Message::NewLayerShell { settings, id })]);
+        }
+        if let Some(id) = state.popup_surface_id
+            && state.popup_surface_ready
+        {
+            if previous_popup_height != popup_height {
+                task = Task::batch([
+                    task,
+                    Task::done(Message::LayoutChange {
+                        id,
+                        anchor: Anchor::Bottom,
+                        size: LayerSize::fill_width(popup_height),
+                    }),
+                    Task::done(popup_input_region_message(id, state)),
+                ]);
+            } else if previous_popup_blocks != popup_blocks {
+                task = Task::batch([
+                    task,
+                    Task::done(popup_input_region_message(id, state)),
+                    Task::done(Message::KeyboardInteractivityChange {
+                        id,
+                        keyboard_interactivity: popup_keyboard_interactivity(state),
+                    }),
+                ]);
+            }
+        }
+    } else if let Some(id) = state.popup_surface_id.take() {
+        state.popup_surface_ready = false;
+        state.pending_popup_focus = None;
+        state.popup_pointer_position = None;
+        if state.pointer_surface == Some(id) {
+            state.pointer_surface = None;
+        }
+        task = Task::batch([task, Task::done(Message::RemoveWindow(id))]);
+    }
+    task
+}
+
+fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
     match message {
+        Message::ShellCreated(id) => {
+            if state.popup_surface_id == Some(id) {
+                state.popup_surface_ready = true;
+                let region = Task::done(popup_input_region_message(id, state));
+                if let Some(focus) = state.pending_popup_focus.take() {
+                    return Task::batch([region, operation::focus(focus)]);
+                }
+                return region;
+            }
+            if state.surface_id.is_none() {
+                state.surface_id = Some(id);
+                return Task::done(input_region_message(id, state, state.dock_visible));
+            }
+            if state.surface_id != Some(id) {
+                return Task::done(Message::RemoveWindow(id));
+            }
+        }
+        Message::WindowClosed(id) => {
+            if state.popup_surface_id == Some(id) {
+                state.popup_surface_id = None;
+                state.popup_surface_ready = false;
+                state.pending_popup_focus = None;
+                state.popup_pointer_position = None;
+                if state.pointer_surface == Some(id) {
+                    state.pointer_surface = None;
+                }
+            }
+            if state.surface_id == Some(id) {
+                state.surface_id = None;
+            }
+        }
         Message::QueryChanged(query) => {
             state.query = query;
             let query = state.query.to_lowercase();
@@ -657,7 +770,7 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
                     alpha,
                     hex_input: hex,
                 });
-                return operation::focus("color-picker-hex");
+                return focus_popup_widget(state, "color-picker-hex");
             }
         }
         Message::CloseColorPicker => state.color_picker = None,
@@ -694,7 +807,16 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
             }
         }
         Message::PointerEntered(id) => {
-            state.surface_id = Some(id);
+            state.pointer_surface = Some(id);
+            if state.popup_surface_id == Some(id) {
+                return Task::none();
+            }
+            if state.surface_id.is_none() {
+                state.surface_id = Some(id);
+            }
+            if state.surface_id != Some(id) {
+                return Task::none();
+            }
             if state.niri_state.overview_open {
                 state.pointer_inside_dock = true;
                 return Task::done(input_region_message(id, state, true));
@@ -711,13 +833,31 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
                 }
                 return Task::none();
             }
-            // The initial layer surface starts with Wayland's default full input
-            // region. Narrow it to the bottom trigger before interpreting motion.
-            state.pointer_inside_trigger = false;
+            // While hidden, the input region only contains the bottom trigger.
+            // Treat the enter itself as trigger contact so a stationary pointer
+            // shows the dock without waiting for a separate motion event.
+            state.pointer_inside_trigger = true;
             state.show_generation = state.show_generation.wrapping_add(1);
-            return Task::done(input_region_message(id, state, false));
+            let generation = state.show_generation;
+            let delay = u64::from(state.config.behavior.show_delay_ms);
+            return Task::batch([
+                Task::done(input_region_message(id, state, false)),
+                Task::perform(
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                        (generation, id)
+                    },
+                    |(generation, id)| Message::ShowAfterDelay { generation, id },
+                ),
+            ]);
         }
         Message::PointerLeft(id) => {
+            if state.pointer_surface == Some(id) {
+                state.pointer_surface = None;
+            }
+            if state.popup_surface_id == Some(id) || state.surface_id != Some(id) {
+                return Task::none();
+            }
             if !state.auto_hide || state.niri_state.overview_open {
                 return Task::none();
             }
@@ -734,6 +874,17 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
             return schedule_hide(state, id);
         }
         Message::PointerMoved { id, x, y } => {
+            state.pointer_surface = Some(id);
+            if state.popup_surface_id == Some(id) {
+                state.popup_pointer_position = Some((x, y));
+                return Task::none();
+            }
+            if state.surface_id.is_some() && state.surface_id != Some(id) {
+                return Task::none();
+            }
+            if state.surface_id.is_none() {
+                state.surface_id = Some(id);
+            }
             if state.auto_hide
                 && !state.picker_open
                 && !state.settings_open
@@ -749,14 +900,9 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
                     pointer_is_over_pill(state, x, y),
                     pointer_is_in_trigger(state, y),
                 );
-                if previous_zone == current_zone
-                    && (x - previous_x).hypot(y - previous_y) < 4.0
-                {
+                if previous_zone == current_zone && (x - previous_x).hypot(y - previous_y) < 4.0 {
                     return Task::none();
                 }
-            }
-            if state.surface_id != Some(id) {
-                state.surface_id = Some(id);
             }
             state.pointer_position = Some((x, y));
             if state.drag_source.is_some() {
@@ -807,14 +953,10 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
                 && state.surface_id == Some(id)
                 && !state.niri_state.overview_open
             {
-                state.pointer_inside_trigger = false;
                 state.dock_visible = true;
                 state.pointer_inside_dock = state
                     .pointer_position
                     .is_some_and(|(x, y)| pointer_is_over_pill(state, x, y));
-                state.pointer_inside_trigger = state
-                    .pointer_position
-                    .is_some_and(|(_, y)| pointer_is_in_trigger(state, y));
                 start_visibility_transition(state, 1.0);
                 state.hide_generation = state.hide_generation.wrapping_add(1);
                 let mut tasks = vec![Task::done(input_region_message(id, state, true))];
@@ -942,16 +1084,19 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
             state.dock_visible = true;
             state.hide_generation = state.hide_generation.wrapping_add(1);
             if !was_open {
-                state.pointer_inside_dock = true;
+                let (inside_dock, inside_trigger) = pointer_over_dock_area(state);
+                state.pointer_inside_dock = inside_dock;
+                state.pointer_inside_trigger = inside_trigger;
                 start_visibility_transition(state, 1.0);
+                let focus = focus_popup_widget(state, "picker-search");
                 if let Some(id) = state.surface_id {
-                    return Task::batch([
-                        Task::done(input_region_message(id, state, true)),
-                        operation::focus("picker-search"),
-                    ]);
+                    return Task::batch([Task::done(input_region_message(id, state, true)), focus]);
                 }
-                return operation::focus("picker-search");
+                return focus;
             }
+            let (inside_dock, inside_trigger) = pointer_over_dock_area(state);
+            state.pointer_inside_dock = inside_dock;
+            state.pointer_inside_trigger = inside_trigger;
             if !state.picker_open
                 && state.auto_hide
                 && !state.pointer_inside_dock
@@ -974,6 +1119,9 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
                 state.color_picker = None;
                 state.context_target = None;
                 state.context_anchor = None;
+                let (inside_dock, inside_trigger) = pointer_over_dock_area(state);
+                state.pointer_inside_dock = inside_dock;
+                state.pointer_inside_trigger = inside_trigger;
                 if let Some(id) = state.surface_id {
                     let geometry = Task::done(input_region_message(id, state, state.dock_visible));
                     return if state.auto_hide
@@ -995,57 +1143,68 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
             }
         }
         Message::OutsideClick { id, status } => {
-            if state.surface_id == Some(id) && (state.picker_open || state.settings_open) {
-                if state.color_picker.is_some() && status == iced::event::Status::Captured {
-                    return Task::none();
-                }
-                if let Some((x, y)) = state.pointer_position {
-                    let surface_height = geometry_surface_height(state) as f32;
-                    let dock_left = (state.surface_width.saturating_sub(state.pill_width) as f32
-                        / 2.0)
-                        .max(0.0);
-                    let dock_top = surface_height
-                        - state.pill_height as f32
-                        - f32::from(state.config.dock.inset_px);
-                    let inside_dock = x >= dock_left
-                        && x <= dock_left + state.pill_width as f32
-                        && y >= dock_top
-                        && y <= surface_height;
-                    let (popup_left, popup_top, popup_width, popup_height) =
-                        if state.context_target.is_some() {
-                            context_popup_rect(state)
-                        } else {
-                            (
-                                picker_anchor_left(state),
-                                (surface_height
-                                    - dock_height_from_config(&state.config.dock) as f32
-                                    - f32::from(state.config.dock.inset_px)
-                                    - 468.0)
-                                    .max(0.0),
-                                360.0,
-                                460.0,
-                            )
-                        };
-                    let inside_popup = x >= popup_left
-                        && x <= popup_left + popup_width
-                        && y >= popup_top
-                        && y <= popup_top + popup_height;
-                    if state.color_picker.is_some() {
-                        let (picker_left, picker_top) = color_picker_rect(state);
-                        let inside_color_picker = x >= picker_left
-                            && x <= picker_left + COLOR_PICKER_WIDTH
-                            && y >= picker_top
-                            && y <= picker_top + COLOR_PICKER_HEIGHT + 10.0;
-                        if !inside_color_picker {
-                            state.color_picker = None;
-                            if !inside_dock && !inside_popup {
-                                return Task::done(Message::ClosePicker);
+            let popup_click = state.popup_surface_id == Some(id);
+            if state.picker_open || state.settings_open {
+                if popup_click {
+                    if state.color_picker.is_some() && status == iced::event::Status::Captured {
+                        return Task::none();
+                    }
+                    if let Some((x, y)) = state.popup_pointer_position {
+                        let surface_height = popup_geometry_height(state) as f32;
+                        let dock_left =
+                            (state.surface_width.saturating_sub(state.pill_width) as f32 / 2.0)
+                                .max(0.0);
+                        let dock_top = surface_height
+                            - state.pill_height as f32
+                            - f32::from(state.config.dock.inset_px);
+                        let inside_dock = x >= dock_left
+                            && x <= dock_left + state.pill_width as f32
+                            && y >= dock_top
+                            && y <= surface_height;
+                        let (popup_left, popup_top, popup_width, popup_height) =
+                            if state.context_target.is_some() {
+                                context_popup_rect(state)
+                            } else {
+                                (
+                                    picker_anchor_left(state),
+                                    (surface_height
+                                        - dock_height_from_config(&state.config.dock) as f32
+                                        - f32::from(state.config.dock.inset_px)
+                                        - 468.0)
+                                        .max(0.0),
+                                    360.0,
+                                    460.0,
+                                )
+                            };
+                        let inside_popup = x >= popup_left
+                            && x <= popup_left + popup_width
+                            && y >= popup_top
+                            && y <= popup_top + popup_height;
+                        if state.color_picker.is_some() {
+                            let (picker_left, picker_top) = color_picker_rect(state);
+                            let inside_color_picker = x >= picker_left
+                                && x <= picker_left + COLOR_PICKER_WIDTH
+                                && y >= picker_top
+                                && y <= picker_top + COLOR_PICKER_HEIGHT + 10.0;
+                            if !inside_color_picker {
+                                state.color_picker = None;
+                                if !inside_dock && !inside_popup {
+                                    return Task::done(Message::ClosePicker);
+                                }
                             }
                         }
+                        if !inside_dock && !inside_popup {
+                            return Task::done(Message::ClosePicker);
+                        }
                     }
-                    if !inside_dock && !inside_popup {
-                        return Task::done(Message::ClosePicker);
+                } else if state.surface_id == Some(id)
+                    && let Some((x, y)) = state.pointer_position
+                    && !pointer_is_over_pill(state, x, y)
+                {
+                    if state.color_picker.is_some() {
+                        state.color_picker = None;
                     }
+                    return Task::done(Message::ClosePicker);
                 }
             }
         }
@@ -1097,11 +1256,25 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
             }
         }
         Message::PillMeasured { width, height } => {
+            state.warmup_ready = true;
             if state.pill_width != width || state.pill_height != height {
                 state.pill_width = width;
                 state.pill_height = height;
+                let mut tasks = Vec::new();
                 if let Some(id) = state.surface_id {
-                    return Task::done(input_region_message(id, state, state.dock_visible));
+                    tasks.push(Task::done(input_region_message(
+                        id,
+                        state,
+                        state.dock_visible,
+                    )));
+                }
+                if let Some(id) = state.popup_surface_id
+                    && state.popup_surface_ready
+                {
+                    tasks.push(Task::done(popup_input_region_message(id, state)));
+                }
+                if !tasks.is_empty() {
+                    return Task::batch(tasks);
                 }
             }
         }
@@ -1117,8 +1290,23 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
                     );
                 }
             }
-            if changed && let Some(id) = state.surface_id {
-                return Task::done(input_region_message(id, state, state.dock_visible));
+            if changed {
+                let mut tasks = Vec::new();
+                if let Some(id) = state.surface_id {
+                    tasks.push(Task::done(input_region_message(
+                        id,
+                        state,
+                        state.dock_visible,
+                    )));
+                }
+                if let Some(id) = state.popup_surface_id
+                    && state.popup_surface_ready
+                {
+                    tasks.push(Task::done(popup_input_region_message(id, state)));
+                }
+                if !tasks.is_empty() {
+                    return Task::batch(tasks);
+                }
             }
         }
         Message::ShowApplications => {
@@ -1127,7 +1315,7 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
             state.picker_open = true;
             state.context_target = None;
             state.context_anchor = None;
-            return operation::focus("picker-search");
+            return focus_popup_widget(state, "picker-search");
         }
         Message::ShowSettings => {
             state.settings_open = true;
@@ -1142,7 +1330,7 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
             state.context_anchor = None;
             state.hide_generation = state.hide_generation.wrapping_add(1);
             state.dock_visible = true;
-            let focus = operation::focus("settings-background-color");
+            let focus = focus_popup_widget(state, "settings-background-color");
             if let Some(id) = state.surface_id {
                 return Task::batch([Task::done(input_region_message(id, state, true)), focus]);
             }
@@ -1167,7 +1355,7 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
                 state.open_settings_choice = None;
 
                 if let SettingsFocusTarget::Input(input) = target {
-                    return operation::focus(settings_input_id(input));
+                    return focus_popup_widget(state, settings_input_id(input));
                 }
                 return iced_runtime::task::widget(
                     iced::advanced::widget::operation::focusable::unfocus(),
@@ -1384,7 +1572,7 @@ pub(super) fn subscription(state: &PickerSpike) -> Subscription<Message> {
     let animation = if state.visibility_animation.is_animating(Instant::now())
         || !state.hover_animations.is_empty()
     {
-        iced::window::frames().map(Message::AnimationTick)
+        iced::time::every(Duration::from_millis(16)).map(Message::AnimationTick)
     } else {
         Subscription::none()
     };
@@ -1394,6 +1582,7 @@ pub(super) fn subscription(state: &PickerSpike) -> Subscription<Message> {
         pointer_events,
         outside_click_events,
         animation,
+        iced::window::close_events().map(Message::WindowClosed),
         Subscription::run(niri_updates),
     ])
 }
