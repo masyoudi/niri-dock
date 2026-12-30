@@ -183,12 +183,10 @@ impl iced::advanced::subscription::Recipe for PointerEvents {
                     status,
                 } => match event {
                     iced::Event::Mouse(iced::mouse::Event::CursorEntered) => {
-                        eprintln!("pointer entered dock surface");
                         last_sent.remove(&window);
                         Some(Message::PointerEntered(window))
                     }
                     iced::Event::Mouse(iced::mouse::Event::CursorLeft) => {
-                        eprintln!("pointer left dock surface");
                         last_sent.remove(&window);
                         last_cursor.remove(&window);
                         Some(Message::PointerLeft(window))

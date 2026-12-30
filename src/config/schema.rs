@@ -178,19 +178,8 @@ pub enum RendererBackend {
 
 impl Config {
     pub fn parse_and_validate(source: &str) -> Result<Self, ConfigValidationError> {
-        let mut value: toml::Value = toml::from_str(source)
+        let value: toml::Value = toml::from_str(source)
             .map_err(|error| ConfigValidationError::parse(error.to_string()))?;
-        if let Some(dock) = value.get_mut("dock").and_then(toml::Value::as_table_mut) {
-            for key in [
-                "shadow_x",
-                "shadow_y",
-                "shadow_blur",
-                "shadow_spread",
-                "shadow_color",
-            ] {
-                dock.remove(key);
-            }
-        }
         let config: Self = value
             .try_into()
             .map_err(|error: toml::de::Error| ConfigValidationError::parse(error.to_string()))?;

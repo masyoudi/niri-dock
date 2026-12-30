@@ -1,11 +1,14 @@
 use super::state::start_visibility_transition;
 use super::{Message, PickerSpike};
 use crate::layout::{
-    dock_height_from_config, dock_surface_height, input_region_message, pin_drop_slot,
-    pointer_is_in_trigger, pointer_is_over_pill, popup_geometry_height, popup_input_region_message,
+    dock_height_from_config, input_region_message, pin_drop_slot, pointer_is_in_trigger,
+    pointer_is_over_pill, popup_geometry_height, popup_input_region_message,
 };
 use crate::ui::{color_picker_rect, context_popup_rect, picker_anchor_left};
-use crate::{COLOR_PICKER_HEIGHT, COLOR_PICKER_WIDTH};
+use crate::{
+    COLOR_PICKER_HEIGHT, COLOR_PICKER_WIDTH, PICKER_POPUP_HEIGHT, PICKER_POPUP_WIDTH,
+    POPUP_SURFACE_EXTRA_HEIGHT,
+};
 use iced::Task;
 use iced::time::Instant;
 use iced::widget::operation;
@@ -247,7 +250,6 @@ pub(super) fn animation_tick(state: &mut PickerSpike, now: Instant) -> Task<Mess
         state.pointer_inside_dock = false;
         state.pointer_inside_trigger = false;
         if let Some(id) = state.surface_id {
-            eprintln!("dock hidden; trigger area active");
             task = Task::done(input_region_message(id, state, false));
         }
     }
@@ -274,12 +276,10 @@ pub(super) fn outside_click(
             }
         }
     }
-    let pointer_position = position.or_else(|| {
-        if popup_click {
-            state.popup_pointer_position
-        } else {
-            state.pointer_position
-        }
+    let pointer_position = position.or(if popup_click {
+        state.popup_pointer_position
+    } else {
+        state.pointer_position
     });
     if state.picker_open || state.settings_open {
         if popup_click {
@@ -306,10 +306,10 @@ pub(super) fn outside_click(
                             (surface_height
                                 - dock_height_from_config(&state.config.dock) as f32
                                 - f32::from(state.config.dock.inset_px)
-                                - 468.0)
+                                - POPUP_SURFACE_EXTRA_HEIGHT as f32)
                                 .max(0.0),
-                            360.0,
-                            460.0,
+                            PICKER_POPUP_WIDTH,
+                            PICKER_POPUP_HEIGHT,
                         )
                     };
                 let inside_popup = x >= popup_left
@@ -378,12 +378,6 @@ pub(super) fn surface_measured(state: &mut PickerSpike, width: u32, height: u32)
     state.surface_width = width;
     state.surface_height = height;
     if changed {
-        let requested_height = dock_surface_height(state);
-        if height != requested_height {
-            eprintln!(
-                "layer surface measured {width}x{height}; requested height {requested_height}"
-            );
-        }
         let mut tasks = Vec::new();
         if let Some(id) = state.surface_id {
             tasks.push(Task::done(input_region_message(

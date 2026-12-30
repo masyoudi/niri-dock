@@ -278,7 +278,7 @@ pub(super) fn picker_view(state: &PickerSpike) -> Element<'_, Message> {
         column![tabs_section, content]
             .spacing(0)
             .height(Length::Fill),
-        360.0,
-        460.0,
+        PICKER_POPUP_WIDTH,
+        PICKER_POPUP_HEIGHT,
     )
 }

@@ -17,7 +17,8 @@ pub(crate) fn picker_anchor_left(state: &PickerSpike) -> f32 {
     let icon_size = f32::from(state.config.dock.icon_size);
     let button_padding = f32::from(state.config.dock.padding);
     let grid_center = pill_left + 2.0 + 12.0 + button_padding + icon_size / 2.0;
-    (grid_center - 180.0).clamp(0.0, (surface_width - 360.0).max(0.0))
+    (grid_center - PICKER_POPUP_WIDTH / 2.0)
+        .clamp(0.0, (surface_width - PICKER_POPUP_WIDTH).max(0.0))
 }
 
 pub(crate) fn color_picker_rect(state: &PickerSpike) -> (f32, f32) {
@@ -25,16 +26,21 @@ pub(crate) fn color_picker_rect(state: &PickerSpike) -> (f32, f32) {
     let popup_top = (surface_height
         - dock_height_from_config(&state.config.dock) as f32
         - f32::from(state.config.dock.inset_px)
-        - 468.0)
+        - POPUP_SURFACE_EXTRA_HEIGHT as f32)
         .max(0.0);
     let popup_left = picker_anchor_left(state);
     let anchor = state
         .color_picker
         .as_ref()
         .and_then(|picker| picker.anchor)
-        .unwrap_or((popup_left + 180.0, popup_top + 230.0));
-    let left = (anchor.0 - COLOR_PICKER_WIDTH / 2.0)
-        .clamp(popup_left, popup_left + 360.0 - COLOR_PICKER_WIDTH);
+        .unwrap_or((
+            popup_left + PICKER_POPUP_WIDTH / 2.0,
+            popup_top + PICKER_POPUP_HEIGHT / 2.0,
+        ));
+    let left = (anchor.0 - COLOR_PICKER_WIDTH / 2.0).clamp(
+        popup_left,
+        popup_left + PICKER_POPUP_WIDTH - COLOR_PICKER_WIDTH,
+    );
     let top = (anchor.1 - COLOR_PICKER_HEIGHT - 8.0)
         .clamp(0.0, (surface_height - COLOR_PICKER_HEIGHT).max(0.0));
     (left, top)

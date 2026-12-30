@@ -30,7 +30,9 @@ use ui::{dock_view, popup_view, *};
 const APP_LIST_ID: &str = "picker-app-list";
 const COLOR_PICKER_WIDTH: f32 = 312.0;
 const COLOR_PICKER_HEIGHT: f32 = 300.0;
-const POPUP_SURFACE_EXTRA_HEIGHT: u32 = 468;
+const PICKER_POPUP_WIDTH: f32 = 360.0;
+const PICKER_POPUP_HEIGHT: f32 = 460.0;
+const POPUP_SURFACE_EXTRA_HEIGHT: u32 = PICKER_POPUP_HEIGHT as u32 + 8;
 const COLOR_PICKER_SURFACE_EXTRA_HEIGHT: u32 = COLOR_PICKER_HEIGHT as u32 + 8;
 
 fn config_path_display() -> &'static str {
