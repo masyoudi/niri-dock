@@ -5,7 +5,7 @@ mod settings;
 mod widgets;
 
 pub(crate) use dock::{popup_view, view as dock_view};
-pub(crate) use picker::PICKER_ROW_PITCH;
+pub(crate) use picker::{PICKER_ROW_PITCH, ellipsize_name};
 pub(crate) use popups::{context_item_anchor, context_popup_rect};
 pub(crate) use settings::{
     adjust_settings_slider, selected_settings_choice, settings_choice_options,

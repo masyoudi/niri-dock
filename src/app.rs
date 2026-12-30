@@ -5,6 +5,7 @@ use iced_exwlshell::to_exwlshell_message;
 #[derive(Debug, Clone)]
 pub(super) struct DesktopApp {
     pub(super) name: String,
+    pub(super) display_name: String,
     pub(super) search_name: String,
     pub(super) desktop_file: String,
     pub(super) search_desktop_file: String,
@@ -21,6 +22,8 @@ pub(super) enum CachedIconHandle {
 #[derive(Debug, Default)]
 pub(super) struct DockDerivedState {
     pub(super) apps_by_desktop_file: HashMap<String, usize>,
+    pub(super) apps_by_id: HashMap<String, usize>,
+    pub(super) window_indices_by_id: HashMap<u64, usize>,
     pub(super) window_app_indices: Vec<Option<usize>>,
     pub(super) matching_window_indices: HashMap<String, Option<usize>>,
     pub(super) unpinned_window_indices: Vec<usize>,
@@ -193,6 +196,9 @@ pub(super) struct PickerSpike {
     pub(super) hovered_application: Option<usize>,
     pub(super) opacity: f32,
     pub(super) icon_size: f32,
+    pub(super) dock_background_color: Color,
+    pub(super) dock_background_end_color: Color,
+    pub(super) dock_border_color: Color,
     pub(super) auto_hide: bool,
     pub(super) picker_open: bool,
     pub(super) dock_visible: bool,
@@ -226,13 +232,20 @@ pub(super) struct PickerSpike {
     pub(super) drag_start: Option<(f32, f32)>,
     pub(super) drag_target: Option<usize>,
     pub(super) dock_derived: DockDerivedState,
-    pointer_filter: Arc<Mutex<PointerFilter>>,
+    pointer_filter: SharedPointerFilter,
 }
 
 impl PickerSpike {
-    pub(super) fn new(config: Config, settings_status: Option<String>) -> Self {
+    pub(super) fn new(
+        config: Config,
+        settings_status: Option<String>,
+        pointer_filter: SharedPointerFilter,
+    ) -> Self {
         let opacity = f32::from(config.dock.opacity_percent);
         let icon_size = f32::from(config.dock.icon_size);
+        let dock_background_color = config_color(&config.dock.background_color);
+        let dock_background_end_color = config_color(&config.dock.background_end_color);
+        let dock_border_color = config_color(&config.dock.border_color);
         let auto_hide = config.behavior.visibility == VisibilityMode::AutoHide;
         let niri_state = Arc::new(niri::NiriState::default());
         let dock_visible = !auto_hide;
@@ -255,6 +268,9 @@ impl PickerSpike {
             hovered_application: None,
             opacity,
             icon_size,
+            dock_background_color,
+            dock_background_end_color,
+            dock_border_color,
             auto_hide,
             picker_open: false,
             dock_visible,
@@ -288,7 +304,7 @@ impl PickerSpike {
             drag_start: None,
             drag_target: None,
             dock_derived: DockDerivedState::default(),
-            pointer_filter: Arc::new(Mutex::new(PointerFilter::default())),
+            pointer_filter,
         };
         rebuild_dock_derived(&mut state);
         sync_pointer_filter(&state);
@@ -406,7 +422,7 @@ use std::hash::Hash;
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Debug, Clone, Copy, Default)]
-struct PointerFilter {
+pub(super) struct PointerFilter {
     dock_surface: Option<iced::window::Id>,
     popup_surface: Option<iced::window::Id>,
     drag_active: bool,
@@ -417,6 +433,75 @@ struct PointerFilter {
     trigger_top: f32,
     dock_height: f32,
     popup_height: f32,
+}
+
+pub(super) type SharedPointerFilter = Arc<Mutex<PointerFilter>>;
+
+pub(super) fn new_pointer_filter() -> SharedPointerFilter {
+    Arc::new(Mutex::new(PointerFilter::default()))
+}
+
+pub(super) fn redraw_scope(
+    message: &Message,
+    shared_filter: &SharedPointerFilter,
+) -> iced_exwlshell::redraw::Scope {
+    use iced_exwlshell::redraw::Scope;
+
+    let filter = *shared_filter
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dock = || filter.dock_surface.map_or(Scope::All, Scope::Window);
+    let popup = || filter.popup_surface.map_or(Scope::None, Scope::Window);
+
+    match message {
+        Message::IpcActionFinished(_) | Message::DockScrollChanged(_) => Scope::None,
+        Message::NiriUpdate(update) if update.state.is_none() => Scope::None,
+        Message::PointerEntered(id) | Message::PointerLeft(id) => {
+            if filter.popup_surface == Some(*id) {
+                Scope::None
+            } else {
+                dock()
+            }
+        }
+        Message::PointerMoved { .. } => {
+            if filter.drag_active {
+                Scope::All
+            } else {
+                Scope::None
+            }
+        }
+        Message::ShowAfterDelay { .. }
+        | Message::HideAfterDelay { .. }
+        | Message::AnimationTick(_)
+        | Message::DockItemHovered(_)
+        | Message::DockItemHoverLeft
+        | Message::DockWheel { .. } => dock(),
+        Message::QueryChanged(_)
+        | Message::SelectApplication(_)
+        | Message::ApplicationItemHovered(_)
+        | Message::ApplicationItemHoverLeft(_)
+        | Message::ShowApplications
+        | Message::ShowSettings
+        | Message::FocusNext
+        | Message::FocusPrevious
+        | Message::MoveSettingsFocus(_)
+        | Message::FocusSettingsChoice(_)
+        | Message::OpenFocusedSettingsChoice
+        | Message::MoveSettingsChoice(_)
+        | Message::ActivateSettingsChoice
+        | Message::ChooseSettingsChoice(_)
+        | Message::SettingsSliderHovered(_)
+        | Message::AdjustSettingsSlider(_)
+        | Message::MoveSelection(_)
+        | Message::EditSettings(_)
+        | Message::ResetSettings
+        | Message::ColorHueChanged(_)
+        | Message::ColorSvChanged { .. }
+        | Message::ColorAlphaChanged(_)
+        | Message::ColorHexChanged(_)
+        | Message::PickerScrollChanged { .. } => popup(),
+        _ => Scope::All,
+    }
 }
 
 impl PointerFilter {
@@ -711,6 +796,7 @@ fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
             if state.selected >= state.filtered_application_indices.len() {
                 state.selected = 0;
             }
+            rebuild_app_indices(state);
             rebuild_dock_derived(state);
         }
         Message::QueryChanged(query) => {

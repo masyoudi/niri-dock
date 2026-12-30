@@ -45,15 +45,11 @@ fn search_icon() -> iced::widget::svg::Handle {
 
 fn fallback_app_icon() -> Option<CachedIconHandle> {
     FALLBACK_APP_ICON
-        .get_or_init(|| {
-            resolve_icon("application-x-executable")
-                .as_deref()
-                .map(cached_icon_handle)
-        })
+        .get_or_init(|| fallback_icon_path().map(cached_icon_handle))
         .clone()
 }
 
-fn ellipsize_name(name: &str, max_chars: usize) -> String {
+pub(crate) fn ellipsize_name(name: &str, max_chars: usize) -> String {
     let mut chars = name.chars();
     let prefix: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
@@ -115,7 +111,6 @@ pub(super) fn picker_view(state: &PickerSpike) -> Element<'_, Message> {
                 |list, (index, &app_index)| {
                     let name = &state.applications[app_index];
                     let app_icon: Element<'_, Message> = app_icon_path(name)
-                        .as_deref()
                         .map(cached_icon_handle)
                         .or_else(fallback_app_icon)
                         .map(|handle| icon_handle_element(handle, 24.0, 1.0))
@@ -129,10 +124,9 @@ pub(super) fn picker_view(state: &PickerSpike) -> Element<'_, Message> {
                         .height(Length::Fixed(16.0))
                         .into();
                     let is_pinned = state
-                        .config
-                        .pinned
-                        .iter()
-                        .any(|pin| pin.desktop_file == name.desktop_file);
+                        .dock_derived
+                        .matching_window_indices
+                        .contains_key(name.desktop_file.as_str());
                     let launch_action = tooltip(
                         button(launch_icon)
                             .on_press(Message::LaunchPickerApplication(name.desktop_file.clone()))
@@ -168,7 +162,7 @@ pub(super) fn picker_view(state: &PickerSpike) -> Element<'_, Message> {
                                 button(
                                     row![
                                         app_icon,
-                                        text(ellipsize_name(&name.name, 26))
+                                        text(name.display_name.as_str())
                                             .size(13)
                                             .width(Length::Fill)
                                             .wrapping(iced::widget::text::Wrapping::None)

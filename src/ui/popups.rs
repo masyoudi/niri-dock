@@ -8,9 +8,10 @@ pub(super) fn context_menu_view(state: &PickerSpike) -> Element<'_, Message> {
     let (title, actions): (String, Element<'_, Message>) = match state.context_target.as_ref() {
         Some(ContextTarget::Pin(desktop_file)) => {
             let name = state
-                .applications
-                .iter()
-                .find(|app| app.desktop_file == *desktop_file)
+                .dock_derived
+                .apps_by_desktop_file
+                .get(desktop_file.as_str())
+                .and_then(|&app_index| state.applications.get(app_index))
                 .map(|app| app.name.as_str())
                 .unwrap_or(desktop_file)
                 .to_owned();
@@ -29,9 +30,10 @@ pub(super) fn context_menu_view(state: &PickerSpike) -> Element<'_, Message> {
         Some(ContextTarget::Window { id, desktop_file }) => {
             let app = desktop_file.as_ref().and_then(|desktop_file| {
                 state
-                    .applications
-                    .iter()
-                    .find(|app| app.desktop_file == *desktop_file)
+                    .dock_derived
+                    .apps_by_desktop_file
+                    .get(desktop_file.as_str())
+                    .and_then(|&app_index| state.applications.get(app_index))
             });
             let title = app
                 .map(|app| app.name.clone())

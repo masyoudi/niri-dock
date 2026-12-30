@@ -1114,12 +1114,19 @@ impl iced::widget::canvas::Program<Message> for PillBorderCanvas {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct SaturationValueCanvasState {
+    dragging: bool,
+    gradient_cache: iced::widget::canvas::Cache,
+    last_hue_bits: std::cell::Cell<Option<u32>>,
+}
+
 impl iced::widget::canvas::Program<Message> for SaturationValueCanvas {
-    type State = bool;
+    type State = SaturationValueCanvasState;
 
     fn update(
         &self,
-        dragging: &mut Self::State,
+        state: &mut Self::State,
         event: &iced::widget::canvas::Event,
         bounds: iced::Rectangle,
         cursor: iced::mouse::Cursor,
@@ -1129,7 +1136,7 @@ impl iced::widget::canvas::Program<Message> for SaturationValueCanvas {
         match event {
             Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
                 let position = cursor.position_in(bounds)?;
-                *dragging = true;
+                state.dragging = true;
                 Some(
                     Action::publish(Message::ColorSvChanged {
                         saturation: (position.x / bounds.width.max(1.0)).clamp(0.0, 1.0),
@@ -1139,12 +1146,12 @@ impl iced::widget::canvas::Program<Message> for SaturationValueCanvas {
                 )
             }
             Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
-                if *dragging =>
+                if state.dragging =>
             {
-                *dragging = false;
+                state.dragging = false;
                 Some(Action::capture())
             }
-            Event::Mouse(iced::mouse::Event::CursorMoved { .. }) if *dragging => {
+            Event::Mouse(iced::mouse::Event::CursorMoved { .. }) if state.dragging => {
                 let position = cursor.position()?;
                 let x = (position.x - bounds.x).clamp(0.0, bounds.width.max(1.0));
                 let y = (position.y - bounds.y).clamp(0.0, bounds.height.max(1.0));
@@ -1162,7 +1169,7 @@ impl iced::widget::canvas::Program<Message> for SaturationValueCanvas {
 
     fn draw(
         &self,
-        _dragging: &Self::State,
+        state: &Self::State,
         renderer: &iced::Renderer,
         _theme: &iced::Theme,
         bounds: iced::Rectangle,
@@ -1172,33 +1179,40 @@ impl iced::widget::canvas::Program<Message> for SaturationValueCanvas {
         use iced::{Point, Size};
 
         let size = bounds.size();
-        let mut frame = Frame::new(renderer, size);
-        let hue_color = config_color(&hsva_to_hex(self.hue, 1.0, 1.0, 1.0));
-        frame.fill_rectangle(Point::ORIGIN, size, hue_color);
-        let white = canvas::gradient::Linear::new(Point::ORIGIN, Point::new(size.width, 0.0))
-            .add_stop(0.0, Color::WHITE)
-            .add_stop(1.0, Color::TRANSPARENT);
-        frame.fill_rectangle(Point::ORIGIN, size, white);
-        let black = canvas::gradient::Linear::new(Point::ORIGIN, Point::new(0.0, size.height))
-            .add_stop(0.0, Color::TRANSPARENT)
-            .add_stop(1.0, Color::BLACK);
-        frame.fill_rectangle(Point::ORIGIN, size, black);
+        let hue_bits = self.hue.to_bits();
+        if state.last_hue_bits.get() != Some(hue_bits) {
+            state.gradient_cache.clear();
+            state.last_hue_bits.set(Some(hue_bits));
+        }
+        let gradient = state.gradient_cache.draw(renderer, size, |frame| {
+            let hue_color = hsva_to_color(self.hue, 1.0, 1.0, 1.0);
+            frame.fill_rectangle(Point::ORIGIN, size, hue_color);
+            let white = canvas::gradient::Linear::new(Point::ORIGIN, Point::new(size.width, 0.0))
+                .add_stop(0.0, Color::WHITE)
+                .add_stop(1.0, Color::TRANSPARENT);
+            frame.fill_rectangle(Point::ORIGIN, size, white);
+            let black = canvas::gradient::Linear::new(Point::ORIGIN, Point::new(0.0, size.height))
+                .add_stop(0.0, Color::TRANSPARENT)
+                .add_stop(1.0, Color::BLACK);
+            frame.fill_rectangle(Point::ORIGIN, size, black);
+            frame.stroke_rectangle(
+                Point::ORIGIN,
+                Size::new(size.width, size.height),
+                iced::widget::canvas::Stroke::default()
+                    .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.65)),
+            );
+        });
+        let mut marker = Frame::new(renderer, size);
         let x = self.saturation * size.width;
         let y = (1.0 - self.value) * size.height;
-        frame.fill(&Path::circle(Point::new(x, y), 7.0), Color::WHITE);
-        frame.fill(&Path::circle(Point::new(x, y), 4.0), Color::BLACK);
-        frame.stroke_rectangle(
-            Point::ORIGIN,
-            Size::new(size.width, size.height),
-            iced::widget::canvas::Stroke::default()
-                .with_color(Color::from_rgba(1.0, 1.0, 1.0, 0.65)),
-        );
-        vec![frame.into_geometry()]
+        marker.fill(&Path::circle(Point::new(x, y), 7.0), Color::WHITE);
+        marker.fill(&Path::circle(Point::new(x, y), 4.0), Color::BLACK);
+        vec![gradient, marker.into_geometry()]
     }
 
     fn mouse_interaction(
         &self,
-        _dragging: &Self::State,
+        _state: &Self::State,
         bounds: iced::Rectangle,
         cursor: iced::mouse::Cursor,
     ) -> iced::mouse::Interaction {

@@ -80,10 +80,12 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
     let now = Instant::now();
     let apps_icon_size = (icon_size * 2.0 / 3.0).max(16.0);
     let apps_hover_scale = hover_scale(state, DockHoverItem::AppsGrid, now);
-    let apps_icon = iced::widget::svg(apps_grid_icon())
+    let apps_icon: Element<'_, Message> = iced::widget::svg(apps_grid_icon())
         .opacity(visual_alpha)
-        .width(Length::Fixed(apps_icon_size * apps_hover_scale))
-        .height(Length::Fixed(apps_icon_size * apps_hover_scale));
+        .width(Length::Fixed(apps_icon_size))
+        .height(Length::Fixed(apps_icon_size))
+        .into();
+    let apps_icon = iced::widget::Float::new(apps_icon).scale(apps_hover_scale);
     let apps_icon_box = container(apps_icon)
         .width(Length::Fixed(icon_size))
         .height(Length::Fixed(icon_size))
@@ -127,14 +129,16 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
             .get(pin.desktop_file.as_str())
             .and_then(|&app_index| state.applications.get(app_index));
         let name = app.map(|app| app.name.as_str()).unwrap_or(&pin.desktop_file);
-        let icon_path = app.and_then(app_icon_path)
-            .or_else(|| resolve_icon("application-x-executable"));
+        let icon_path = match app.and_then(app_icon_path) {
+            Some(path) => Some(path),
+            None => fallback_icon_path(),
+        };
         let dragged = drag_is_active(state)
             && matches!(state.drag_source.as_ref(), Some(DragSource::Pin(source)) if source == &pin.desktop_file);
         let item_alpha = visual_alpha * if dragged { 0.34 } else { 1.0 };
         let hover_key = DockHoverItem::Pin(index);
         let hover_multiplier = hover_scale(state, hover_key, now);
-        let item: Element<'_, Message> = icon_path.as_ref()
+        let item: Element<'_, Message> = icon_path
             .map(|path| icon_element(path, icon_size, item_alpha))
             .unwrap_or_else(|| text(name).size(12).style(move |theme: &iced::Theme| iced::widget::text::Style { color: Some(alpha(theme.palette().text, item_alpha)) }).into());
         let item: Element<'_, Message> = iced::widget::Float::new(item).scale(hover_multiplier).into();
@@ -188,15 +192,23 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
                 .flatten()
                 .and_then(|app_index| state.applications.get(app_index));
         let name = app.map(|app| app.name.as_str()).or(window.app_id.as_deref()).unwrap_or("App");
-        let icon_path = app.and_then(app_icon_path)
-            .or_else(|| window.app_id.as_deref().and_then(resolve_icon))
-            .or_else(|| resolve_icon("application-x-executable"));
+        let resolved_fallback;
+        let icon_path = match app.and_then(app_icon_path) {
+            Some(path) => Some(path),
+            None => {
+                resolved_fallback = window.app_id.as_deref().and_then(resolve_icon);
+                match resolved_fallback.as_deref() {
+                    Some(path) => Some(path),
+                    None => fallback_icon_path(),
+                }
+            }
+        };
         let hover_key = DockHoverItem::Window(window.id.0);
         let hover_multiplier = hover_scale(state, hover_key, now);
         let dragged = drag_is_active(state)
             && matches!(state.drag_source.as_ref(), Some(DragSource::Running { window_id, .. }) if *window_id == window.id.0);
         let item_alpha = visual_alpha * if dragged { 0.34 } else { 1.0 };
-        let item: Element<'_, Message> = icon_path.as_ref()
+        let item: Element<'_, Message> = icon_path
             .map(|path| icon_element(path, icon_size, item_alpha))
             .unwrap_or_else(|| text(name).size(12).style(move |theme: &iced::Theme| iced::widget::text::Style { color: Some(alpha(theme.palette().text, item_alpha)) }).into());
         let item: Element<'_, Message> = iced::widget::Float::new(item).scale(hover_multiplier).into();
@@ -271,14 +283,9 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
         ..Padding::ZERO
     });
     let dock_config = &state.config.dock;
-    let background_start = alpha(
-        config_color(&dock_config.background_color),
-        f32::from(dock_config.opacity_percent) / 100.0 * visual_alpha,
-    );
-    let background_end = alpha(
-        config_color(&dock_config.background_end_color),
-        f32::from(dock_config.opacity_percent) / 100.0 * visual_alpha,
-    );
+    let background_alpha = f32::from(dock_config.opacity_percent) / 100.0 * visual_alpha;
+    let background_start = alpha(state.dock_background_color, background_alpha);
+    let background_end = alpha(state.dock_background_end_color, background_alpha);
     let dock_background = match dock_config.background_mode {
         config::BackgroundMode::Solid => iced::Background::Color(background_start),
         config::BackgroundMode::LinearGradient => iced::Background::from(
@@ -289,7 +296,7 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
             .add_stop(1.0, background_end),
         ),
     };
-    let border_color = alpha(config_color(&dock_config.border_color), visual_alpha);
+    let border_color = alpha(state.dock_border_color, visual_alpha);
     let border_width = f32::from(dock_config.border_width);
     let use_native_border =
         dock_config.border_style == config::BorderStyle::Solid || border_width <= 0.0;

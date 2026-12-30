@@ -30,7 +30,8 @@ mod ui;
 use app::{
     ColorPickerState, ColorTarget, ContextTarget, DesktopApp, DockHoverItem, DragSource, Message,
     PickerSpike, SettingsChange, SettingsChoiceOption, SettingsChoiceTarget, SettingsFocusTarget,
-    SettingsInputTarget, SettingsSliderTarget, schedule_hide, subscription, update,
+    SettingsInputTarget, SettingsSliderTarget, new_pointer_filter, redraw_scope, schedule_hide,
+    subscription, update,
 };
 use ui::{context_item_anchor, dock_view, popup_view, *};
 
@@ -71,10 +72,12 @@ fn discover_applications() -> Vec<DesktopApp> {
             app_info.icon().map(resolve_gio_icon).unwrap_or_default();
         let icon_path =
             file_icon_path.or_else(|| themed_icon_names.iter().find_map(|name| resolve_icon(name)));
+        let display_name = ellipsize_name(&name, 26);
         let search_name = name.to_lowercase();
         let search_desktop_file = desktop_file.to_lowercase();
         by_id.entry(desktop_file.clone()).or_insert(DesktopApp {
             name,
+            display_name,
             search_name,
             desktop_file,
             search_desktop_file,
@@ -82,7 +85,7 @@ fn discover_applications() -> Vec<DesktopApp> {
             matching_app_ids,
         });
     }
-    let _ = resolve_icon("application-x-executable");
+    let _ = fallback_icon_path();
     let mut apps: Vec<_> = by_id.into_values().collect();
     apps.sort_by(|left, right| {
         left.search_name
@@ -124,8 +127,15 @@ fn resolve_gio_icon(icon: gio::Icon) -> (Option<PathBuf>, Vec<String>) {
     (None, Vec::new())
 }
 
-pub(crate) fn app_icon_path(app: &DesktopApp) -> Option<PathBuf> {
-    app.icon_path.clone()
+pub(crate) fn app_icon_path(app: &DesktopApp) -> Option<&Path> {
+    app.icon_path.as_deref()
+}
+
+pub(crate) fn fallback_icon_path() -> Option<&'static Path> {
+    static FALLBACK: OnceLock<Option<PathBuf>> = OnceLock::new();
+    FALLBACK
+        .get_or_init(|| resolve_icon("application-x-executable"))
+        .as_deref()
 }
 
 fn resolve_icon(icon: &str) -> Option<PathBuf> {
@@ -180,24 +190,17 @@ fn toggle_context_menu(state: &mut PickerSpike, target: ContextTarget) -> Task<M
     Task::none()
 }
 
-fn matching_window_index_for_pin(state: &PickerSpike, desktop_file: &str) -> Option<usize> {
-    let pin = state
-        .config
-        .pinned
-        .iter()
-        .find(|pin| pin.desktop_file == desktop_file);
-    let app = state
-        .applications
-        .iter()
-        .find(|app| app.desktop_file == desktop_file);
+fn matching_window_index(
+    windows: &[domain::Window],
+    pin: &PinnedApplicationConfig,
+    app: Option<&DesktopApp>,
+) -> Option<usize> {
     let mut first_match = None;
-    for (index, window) in state.niri_state.windows.iter().enumerate() {
-        let matches = window.app_id.as_deref().is_some_and(|id| {
-            pin.map_or_else(
-                || app.is_some_and(|app| app.matches_app_id(id)),
-                |pin| pin_matches_app_id(pin, app, id),
-            )
-        });
+    for (index, window) in windows.iter().enumerate() {
+        let matches = window
+            .app_id
+            .as_deref()
+            .is_some_and(|id| pin_matches_app_id(pin, app, id));
         if !matches {
             continue;
         }
@@ -209,7 +212,7 @@ fn matching_window_index_for_pin(state: &PickerSpike, desktop_file: &str) -> Opt
     first_match
 }
 
-fn rebuild_dock_derived(state: &mut PickerSpike) {
+fn rebuild_app_indices(state: &mut PickerSpike) {
     let mut apps_by_desktop_file = HashMap::with_capacity(state.applications.len());
     let mut apps_by_id = HashMap::with_capacity(state.applications.len());
     for (index, app) in state.applications.iter().enumerate() {
@@ -220,42 +223,39 @@ fn rebuild_dock_derived(state: &mut PickerSpike) {
             apps_by_id.entry(app_id.to_lowercase()).or_insert(index);
         }
     }
-    let window_app_indices = state
-        .niri_state
-        .windows
-        .iter()
-        .map(|window| {
-            window
-                .app_id
-                .as_deref()
-                .and_then(|app_id| apps_by_id.get(&app_id.to_lowercase()).copied())
-        })
-        .collect();
-    let mut matching_window_indices =
-        HashMap::with_capacity(state.applications.len() + state.config.pinned.len());
-    for app in &state.applications {
-        matching_window_indices.insert(
-            app.desktop_file.clone(),
-            matching_window_index_for_pin(state, &app.desktop_file),
-        );
+    state.dock_derived.apps_by_desktop_file = apps_by_desktop_file;
+    state.dock_derived.apps_by_id = apps_by_id;
+}
+
+fn rebuild_dock_derived(state: &mut PickerSpike) {
+    let windows = &state.niri_state.windows;
+    let apps_by_desktop_file = &state.dock_derived.apps_by_desktop_file;
+    let apps_by_id = &state.dock_derived.apps_by_id;
+
+    let mut window_indices_by_id = HashMap::with_capacity(windows.len());
+    let mut window_app_indices = Vec::with_capacity(windows.len());
+    for (index, window) in windows.iter().enumerate() {
+        window_indices_by_id.insert(window.id.0, index);
+        let app_index = window
+            .app_id
+            .as_deref()
+            .and_then(|app_id| apps_by_id.get(&app_id.to_lowercase()).copied());
+        window_app_indices.push(app_index);
     }
+
+    let mut matching_window_indices = HashMap::with_capacity(state.config.pinned.len());
+    let mut represented = HashSet::with_capacity(state.config.pinned.len());
     for pin in &state.config.pinned {
-        matching_window_indices.insert(
-            pin.desktop_file.clone(),
-            matching_window_index_for_pin(state, &pin.desktop_file),
-        );
+        let app = apps_by_desktop_file
+            .get(pin.desktop_file.as_str())
+            .and_then(|&app_index| state.applications.get(app_index));
+        let matched = matching_window_index(windows, pin, app);
+        if let Some(index) = matched {
+            represented.insert(index);
+        }
+        matching_window_indices.insert(pin.desktop_file.clone(), matched);
     }
-    let represented: HashSet<usize> = state
-        .config
-        .pinned
-        .iter()
-        .filter_map(|pin| {
-            matching_window_indices
-                .get(&pin.desktop_file)
-                .copied()
-                .flatten()
-        })
-        .collect();
+
     let active_workspace = state
         .niri_state
         .workspaces
@@ -269,9 +269,7 @@ fn rebuild_dock_derived(state: &mut PickerSpike) {
                 .find(|workspace| workspace.is_active)
         })
         .map(|workspace| workspace.id);
-    let unpinned_window_indices = state
-        .niri_state
-        .windows
+    let unpinned_window_indices = windows
         .iter()
         .enumerate()
         .filter(|(index, window)| {
@@ -281,12 +279,11 @@ fn rebuild_dock_derived(state: &mut PickerSpike) {
         })
         .map(|(index, _)| index)
         .collect();
-    state.dock_derived = app::DockDerivedState {
-        apps_by_desktop_file,
-        window_app_indices,
-        matching_window_indices,
-        unpinned_window_indices,
-    };
+
+    state.dock_derived.window_indices_by_id = window_indices_by_id;
+    state.dock_derived.window_app_indices = window_app_indices;
+    state.dock_derived.matching_window_indices = matching_window_indices;
+    state.dock_derived.unpinned_window_indices = unpinned_window_indices;
 }
 
 pub(crate) fn matching_window_for_pin<'a>(
@@ -449,6 +446,9 @@ fn apply_settings_draft(state: &mut PickerSpike) -> Task<Message> {
     state.settings_draft = candidate;
     state.opacity = f32::from(state.config.dock.opacity_percent);
     state.icon_size = f32::from(state.config.dock.icon_size);
+    state.dock_background_color = config_color(&state.config.dock.background_color);
+    state.dock_background_end_color = config_color(&state.config.dock.background_end_color);
+    state.dock_border_color = config_color(&state.config.dock.border_color);
     state.auto_hide = state.config.behavior.visibility == VisibilityMode::AutoHide;
     rebuild_dock_derived(state);
     state.show_generation = state.show_generation.wrapping_add(1);
@@ -536,7 +536,7 @@ fn hex_to_hsva(hex: &str) -> Option<(f32, f32, f32, f32)> {
     ))
 }
 
-fn hsva_to_hex(hue: f32, saturation: f32, value: f32, alpha: f32) -> String {
+fn hsva_to_color(hue: f32, saturation: f32, value: f32, alpha: f32) -> Color {
     let chroma = value * saturation;
     let x = chroma * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
     let m = value - chroma;
@@ -548,12 +548,22 @@ fn hsva_to_hex(hue: f32, saturation: f32, value: f32, alpha: f32) -> String {
         h if h < 300.0 => (x, 0.0, chroma),
         _ => (chroma, 0.0, x),
     };
+    Color::from_rgba(
+        (red + m).clamp(0.0, 1.0),
+        (green + m).clamp(0.0, 1.0),
+        (blue + m).clamp(0.0, 1.0),
+        alpha.clamp(0.0, 1.0),
+    )
+}
+
+fn hsva_to_hex(hue: f32, saturation: f32, value: f32, alpha: f32) -> String {
+    let color = hsva_to_color(hue, saturation, value, alpha);
     let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
     let (red, green, blue, alpha) = (
-        channel(red + m),
-        channel(green + m),
-        channel(blue + m),
-        channel(alpha),
+        channel(color.r),
+        channel(color.g),
+        channel(color.b),
+        channel(color.a),
     );
     if alpha == u8::MAX {
         format!("#{red:02x}{green:02x}{blue:02x}")
@@ -948,10 +958,16 @@ fn main() -> Result<(), iced_exwlshell::Error> {
         .unwrap_or_default();
     let boot_config = initial_config;
     let boot_status = initial_settings_status;
+    let shared_pointer_filter = new_pointer_filter();
+    let boot_pointer_filter = std::sync::Arc::clone(&shared_pointer_filter);
     daemon(
         move || {
             (
-                PickerSpike::new(boot_config.clone(), boot_status.clone()),
+                PickerSpike::new(
+                    boot_config.clone(),
+                    boot_status.clone(),
+                    std::sync::Arc::clone(&boot_pointer_filter),
+                ),
                 discover_applications_task(),
             )
         },
@@ -959,6 +975,7 @@ fn main() -> Result<(), iced_exwlshell::Error> {
         update,
         view,
     )
+    .redraw_scope(move |message| redraw_scope(message, &shared_pointer_filter))
     .subscription(subscription)
     .style(style)
     .on_new_shell(|info| Some(Message::ShellCreated(info.window)))

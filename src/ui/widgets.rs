@@ -420,43 +420,43 @@ pub(crate) fn drag_ghost_view(state: &PickerSpike) -> Option<Element<'_, Message
         DragSource::Pin(desktop_file) => Some(desktop_file),
         DragSource::Running { desktop_file, .. } => desktop_file.as_ref(),
     };
+    let running_window_index = match source {
+        DragSource::Running { window_id, .. } => state
+            .dock_derived
+            .window_indices_by_id
+            .get(window_id)
+            .copied(),
+        DragSource::Pin(_) => None,
+    };
     let app = desktop_file
         .and_then(|desktop_file| {
             state
-                .applications
-                .iter()
-                .find(|app| app.desktop_file == *desktop_file)
+                .dock_derived
+                .apps_by_desktop_file
+                .get(desktop_file.as_str())
+                .and_then(|&app_index| state.applications.get(app_index))
         })
-        .or_else(|| match source {
-            DragSource::Running { window_id, .. } => state
-                .niri_state
-                .windows
-                .iter()
-                .find(|window| window.id.0 == *window_id)
-                .and_then(|window| window.app_id.as_deref())
-                .and_then(|app_id| {
-                    state
-                        .applications
-                        .iter()
-                        .find(|app| app.matches_app_id(app_id))
-                }),
-            DragSource::Pin(_) => None,
+        .or_else(|| {
+            running_window_index
+                .and_then(|index| state.dock_derived.window_app_indices.get(index).copied())
+                .flatten()
+                .and_then(|app_index| state.applications.get(app_index))
         });
-    let icon_path = app
-        .and_then(app_icon_path)
-        .or_else(|| match source {
-            DragSource::Running { window_id, .. } => state
-                .niri_state
-                .windows
-                .iter()
-                .find(|window| window.id.0 == *window_id)
+    let resolved_fallback;
+    let icon_path = match app.and_then(app_icon_path) {
+        Some(path) => Some(path),
+        None => {
+            resolved_fallback = running_window_index
+                .and_then(|index| state.niri_state.windows.get(index))
                 .and_then(|window| window.app_id.as_deref())
-                .and_then(resolve_icon),
-            DragSource::Pin(_) => None,
-        })
-        .or_else(|| resolve_icon("application-x-executable"));
+                .and_then(resolve_icon);
+            match resolved_fallback.as_deref() {
+                Some(path) => Some(path),
+                None => fallback_icon_path(),
+            }
+        }
+    };
     let icon: Element<'_, Message> = icon_path
-        .as_ref()
         .map(|path| icon_element(path, 34.0, 0.78))
         .unwrap_or_else(|| {
             text(app.map(|app| app.name.as_str()).unwrap_or("App"))
