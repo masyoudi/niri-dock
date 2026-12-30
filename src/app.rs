@@ -4,13 +4,11 @@ use iced_exwlshell::to_exwlshell_message;
 
 #[derive(Debug, Clone)]
 pub(super) struct DesktopApp {
-    pub(super) info: gio::AppInfo,
     pub(super) name: String,
     pub(super) search_name: String,
     pub(super) desktop_file: String,
     pub(super) search_desktop_file: String,
     pub(super) icon_path: Option<PathBuf>,
-    pub(super) themed_icon_names: Vec<String>,
     pub(super) matching_app_ids: Vec<String>,
 }
 
@@ -188,7 +186,7 @@ pub(super) struct PickerSpike {
     pub(super) open_settings_choice: Option<SettingsChoiceTarget>,
     pub(super) settings_choice_cursor: usize,
     pub(super) color_picker: Option<ColorPickerState>,
-    pub(super) niri_state: niri::NiriState,
+    pub(super) niri_state: Arc<niri::NiriState>,
     pub(super) query: String,
     pub(super) settings_open: bool,
     pub(super) selected: usize,
@@ -217,6 +215,7 @@ pub(super) struct PickerSpike {
     pub(super) surface_width: u32,
     pub(super) surface_height: u32,
     pub(super) visibility_progress: f32,
+    pub(super) applications_loaded: bool,
     pub(super) warmup_ready: bool,
     pub(super) visibility_animation: iced::animation::Animation<bool>,
     pub(super) context_target: Option<ContextTarget>,
@@ -230,29 +229,18 @@ pub(super) struct PickerSpike {
     pointer_filter: Arc<Mutex<PointerFilter>>,
 }
 
-impl Default for PickerSpike {
-    fn default() -> Self {
-        let (config, settings_status) = match config::load_user_config() {
-            Ok(config) => (config, None),
-            Err(error) => (
-                Config::default(),
-                Some(format!(
-                    "Could not load config; defaults are active. Saving will back up the existing file. {error}"
-                )),
-            ),
-        };
+impl PickerSpike {
+    pub(super) fn new(config: Config, settings_status: Option<String>) -> Self {
         let opacity = f32::from(config.dock.opacity_percent);
         let icon_size = f32::from(config.dock.icon_size);
         let auto_hide = config.behavior.visibility == VisibilityMode::AutoHide;
-        let niri_state = niri::NiriState::default();
+        let niri_state = Arc::new(niri::NiriState::default());
         let dock_visible = !auto_hide;
-        let applications = discover_applications();
-        let filtered_application_indices = (0..applications.len()).collect();
         let visibility_animation =
             visibility_animation(dock_visible, config.behavior.animation_duration_ms);
         let mut state = Self {
-            applications,
-            filtered_application_indices,
+            applications: Vec::new(),
+            filtered_application_indices: Vec::new(),
             settings_draft: config.clone(),
             settings_status,
             settings_focus: None,
@@ -289,6 +277,7 @@ impl Default for PickerSpike {
             surface_width: 0,
             surface_height: 0,
             visibility_progress: if dock_visible { 1.0 } else { 0.0 },
+            applications_loaded: false,
             warmup_ready: false,
             visibility_animation,
             context_target: None,
@@ -310,6 +299,7 @@ impl Default for PickerSpike {
 #[to_exwlshell_message]
 #[derive(Debug, Clone)]
 pub(super) enum Message {
+    ApplicationsLoaded(Vec<DesktopApp>),
     QueryChanged(String),
     SelectApplication(String),
     ApplicationItemHovered(usize),
@@ -659,6 +649,18 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
     task
 }
 
+fn launch_desktop_app(desktop_file: &str) -> bool {
+    let Some(info) = gio::DesktopAppInfo::new(desktop_file) else {
+        eprintln!("desktop entry not found: {desktop_file}");
+        return false;
+    };
+    if let Err(error) = info.launch(&[], None::<&gio::AppLaunchContext>) {
+        eprintln!("launch failed for {desktop_file}: {error}");
+        return false;
+    }
+    true
+}
+
 fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
     match message {
         Message::ShellCreated(id) => {
@@ -691,6 +693,25 @@ fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
             if state.surface_id == Some(id) {
                 state.surface_id = None;
             }
+        }
+        Message::ApplicationsLoaded(applications) => {
+            state.applications = applications;
+            state.applications_loaded = true;
+            if state.query.is_empty() {
+                state.filtered_application_indices = (0..state.applications.len()).collect();
+            } else {
+                let query = state.query.to_lowercase();
+                state.filtered_application_indices = state
+                    .applications
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, app)| app.matches_query(&query).then_some(index))
+                    .collect();
+            }
+            if state.selected >= state.filtered_application_indices.len() {
+                state.selected = 0;
+            }
+            rebuild_dock_derived(state);
         }
         Message::QueryChanged(query) => {
             state.query = query;
@@ -753,19 +774,8 @@ fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
                     focus
                 };
             }
-            if let Some(info) = state
-                .applications
-                .iter()
-                .find(|app| app.desktop_file == desktop_file)
-                .map(|app| &app.info)
-            {
-                if let Err(error) = info.launch(&[], None::<&gio::AppLaunchContext>) {
-                    eprintln!("launch failed for {desktop_file}: {error}");
-                } else {
-                    eprintln!("launched {desktop_file}");
-                }
-            } else {
-                eprintln!("desktop entry not found: {desktop_file}");
+            if launch_desktop_app(&desktop_file) {
+                eprintln!("launched {desktop_file}");
             }
             if close_picker {
                 return state.surface_id.map_or_else(Task::none, |id| {
@@ -775,18 +785,7 @@ fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
         }
         Message::LaunchPickerApplication(desktop_file) => {
             let close_picker = state.picker_open;
-            if let Some(info) = state
-                .applications
-                .iter()
-                .find(|app| app.desktop_file == desktop_file)
-                .map(|app| &app.info)
-            {
-                if let Err(error) = info.launch(&[], None::<&gio::AppLaunchContext>) {
-                    eprintln!("launch failed for {desktop_file}: {error}");
-                }
-            } else {
-                eprintln!("desktop entry not found: {desktop_file}");
-            }
+            let _ = launch_desktop_app(&desktop_file);
             state.context_target = None;
             state.context_anchor = None;
             state.picker_open = false;
@@ -797,18 +796,7 @@ fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
         }
         Message::LaunchNewWindow(desktop_file) => {
             let close_picker = state.picker_open;
-            if let Some(info) = state
-                .applications
-                .iter()
-                .find(|app| app.desktop_file == desktop_file)
-                .map(|app| &app.info)
-            {
-                if let Err(error) = info.launch(&[], None::<&gio::AppLaunchContext>) {
-                    eprintln!("launch failed for {desktop_file}: {error}");
-                }
-            } else {
-                eprintln!("desktop entry not found: {desktop_file}");
-            }
+            let _ = launch_desktop_app(&desktop_file);
             state.context_target = None;
             state.context_anchor = None;
             state.picker_open = false;
@@ -1425,7 +1413,6 @@ fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
             }
         }
         Message::NiriUpdate(update) => {
-            let overview_changed = state.niri_state.overview_open != update.state.overview_open;
             match &update.kind {
                 niri::IpcUpdateKind::Connected => eprintln!("Niri IPC connected"),
                 niri::IpcUpdateKind::Event(kind)
@@ -1445,14 +1432,17 @@ fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
                     eprintln!("Niri IPC disconnected: {error}")
                 }
             }
-            state.niri_state = update.state;
-            rebuild_dock_derived(state);
-            if overview_changed && let Some(id) = state.surface_id {
-                return Task::done(input_region_message(
-                    id,
-                    state,
-                    state.dock_visible || state.niri_state.overview_open,
-                ));
+            if let Some(next_state) = update.state {
+                let overview_changed = state.niri_state.overview_open != next_state.overview_open;
+                state.niri_state = next_state;
+                rebuild_dock_derived(state);
+                if overview_changed && let Some(id) = state.surface_id {
+                    return Task::done(input_region_message(
+                        id,
+                        state,
+                        state.dock_visible || state.niri_state.overview_open,
+                    ));
+                }
             }
         }
         Message::DockScrollChanged(offset) => state.dock_scroll_offset = offset,
@@ -1473,7 +1463,9 @@ fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
             }
         }
         Message::PillMeasured { width, height } => {
-            state.warmup_ready = true;
+            if state.applications_loaded {
+                state.warmup_ready = true;
+            }
             if state.pill_width != width || state.pill_height != height {
                 state.pill_width = width;
                 state.pill_height = height;

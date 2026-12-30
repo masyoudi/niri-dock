@@ -67,21 +67,22 @@ fn discover_applications() -> Vec<DesktopApp> {
         {
             matching_app_ids.push(wm_class.to_string());
         }
-        let (icon_path, themed_icon_names) =
+        let (file_icon_path, themed_icon_names) =
             app_info.icon().map(resolve_gio_icon).unwrap_or_default();
+        let icon_path =
+            file_icon_path.or_else(|| themed_icon_names.iter().find_map(|name| resolve_icon(name)));
         let search_name = name.to_lowercase();
         let search_desktop_file = desktop_file.to_lowercase();
         by_id.entry(desktop_file.clone()).or_insert(DesktopApp {
-            info: app_info,
             name,
             search_name,
             desktop_file,
             search_desktop_file,
             icon_path,
-            themed_icon_names,
             matching_app_ids,
         });
     }
+    let _ = resolve_icon("application-x-executable");
     let mut apps: Vec<_> = by_id.into_values().collect();
     apps.sort_by(|left, right| {
         left.search_name
@@ -89,6 +90,19 @@ fn discover_applications() -> Vec<DesktopApp> {
             .then_with(|| left.desktop_file.cmp(&right.desktop_file))
     });
     apps
+}
+
+fn discover_applications_task() -> Task<Message> {
+    Task::perform(
+        async {
+            let (sender, receiver) = iced::futures::channel::oneshot::channel();
+            std::thread::spawn(move || {
+                let _ = sender.send(discover_applications());
+            });
+            receiver.await.unwrap_or_default()
+        },
+        Message::ApplicationsLoaded,
+    )
 }
 
 fn resolve_gio_icon(icon: gio::Icon) -> (Option<PathBuf>, Vec<String>) {
@@ -111,11 +125,7 @@ fn resolve_gio_icon(icon: gio::Icon) -> (Option<PathBuf>, Vec<String>) {
 }
 
 pub(crate) fn app_icon_path(app: &DesktopApp) -> Option<PathBuf> {
-    app.icon_path.clone().or_else(|| {
-        app.themed_icon_names
-            .iter()
-            .find_map(|name| resolve_icon(name))
-    })
+    app.icon_path.clone()
 }
 
 fn resolve_icon(icon: &str) -> Option<PathBuf> {
@@ -913,7 +923,15 @@ fn view(state: &PickerSpike, window: iced::window::Id) -> Element<'_, Message> {
 
 fn main() -> Result<(), iced_exwlshell::Error> {
     eprintln!("Niri Dock config: {}", config_path_display());
-    let initial_config = config::load_user_config().unwrap_or_default();
+    let (initial_config, initial_settings_status) = match config::load_user_config() {
+        Ok(config) => (config, None),
+        Err(error) => (
+            Config::default(),
+            Some(format!(
+                "Could not load config; defaults are active. Saving will back up the existing file. {error}"
+            )),
+        ),
+    };
     let initial_dock_height = dock_height_from_config(&initial_config.dock);
     let initial_surface_height = dock_pill_height(&initial_config.dock)
         .saturating_add(u32::from(initial_config.dock.inset_px));
@@ -922,30 +940,43 @@ fn main() -> Result<(), iced_exwlshell::Error> {
     } else {
         initial_dock_height.saturating_add(u32::from(initial_config.dock.inset_px)) as i32
     };
-    daemon(PickerSpike::default, namespace, update, view)
-        .subscription(subscription)
-        .style(style)
-        .on_new_shell(|info| Some(Message::ShellCreated(info.window)))
-        .wl_settings(ExWlSettings {
-            layer_settings: LayerShellSettings {
-                size: LayerSize::fill_width(initial_surface_height),
-                exclusive_zone: initial_exclusive_zone,
-                anchor: Anchor::Bottom,
-                margin: Margin::default(),
-                layer: Layer::Overlay,
-                keyboard_interactivity: iced_exwlshell::reexport::KeyboardInteractivity::OnDemand,
-                start_mode: initial_config
-                    .behavior
-                    .monitor
-                    .clone()
-                    .map(exwlshellev::StartMode::TargetScreen)
-                    .unwrap_or_default(),
-                ..Default::default()
-            },
+    let start_mode = initial_config
+        .behavior
+        .monitor
+        .clone()
+        .map(exwlshellev::StartMode::TargetScreen)
+        .unwrap_or_default();
+    let boot_config = initial_config;
+    let boot_status = initial_settings_status;
+    daemon(
+        move || {
+            (
+                PickerSpike::new(boot_config.clone(), boot_status.clone()),
+                discover_applications_task(),
+            )
+        },
+        namespace,
+        update,
+        view,
+    )
+    .subscription(subscription)
+    .style(style)
+    .on_new_shell(|info| Some(Message::ShellCreated(info.window)))
+    .wl_settings(ExWlSettings {
+        layer_settings: LayerShellSettings {
+            size: LayerSize::fill_width(initial_surface_height),
+            exclusive_zone: initial_exclusive_zone,
+            anchor: Anchor::Bottom,
+            margin: Margin::default(),
+            layer: Layer::Overlay,
+            keyboard_interactivity: iced_exwlshell::reexport::KeyboardInteractivity::OnDemand,
+            start_mode,
             ..Default::default()
-        })
-        .antialiasing(true)
-        .run()
+        },
+        ..Default::default()
+    })
+    .antialiasing(true)
+    .run()
 }
 
 #[cfg(test)]

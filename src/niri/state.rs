@@ -126,17 +126,22 @@ fn deduplicate_windows(windows: Vec<Window>) -> Vec<Window> {
 
 fn reconcile_windows(previous: &[Window], incoming: Vec<Window>) -> Vec<Window> {
     let incoming = deduplicate_windows(incoming);
-    let mut remaining = incoming
-        .iter()
-        .cloned()
-        .map(|window| (window.id, window))
-        .collect::<HashMap<_, _>>();
-    let mut ordered = previous
-        .iter()
-        .filter_map(|window| remaining.remove(&window.id))
-        .collect::<Vec<_>>();
-    for window in incoming {
+    let mut order = Vec::with_capacity(incoming.len());
+    let mut remaining: HashMap<WindowId, Window> = incoming
+        .into_iter()
+        .map(|window| {
+            order.push(window.id);
+            (window.id, window)
+        })
+        .collect();
+    let mut ordered = Vec::with_capacity(remaining.len());
+    for window in previous {
         if let Some(window) = remaining.remove(&window.id) {
+            ordered.push(window);
+        }
+    }
+    for id in order {
+        if let Some(window) = remaining.remove(&id) {
             ordered.push(window);
         }
     }

@@ -56,7 +56,7 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
     if state.auto_hide
         && !state.dock_visible
         && !state.niri_state.overview_open
-        && state.warmup_ready
+        && (!state.applications_loaded || state.warmup_ready)
     {
         let hidden_surface = container(text("")).width(Length::Fill).height(Length::Fill);
         return iced::widget::sensor::Sensor::new(hidden_surface)
@@ -70,7 +70,8 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
     let icon_size = f32::from(state.config.dock.icon_size);
     // Draw the full dock once invisibly at startup so lazy SVG/image
     // initialization does not stall the first show animation.
-    let warming = state.auto_hide && !state.dock_visible && !state.warmup_ready;
+    let warming =
+        state.auto_hide && !state.dock_visible && state.applications_loaded && !state.warmup_ready;
     let (mut visual_alpha, mut slide_progress) = visibility_visuals(state);
     if warming {
         visual_alpha = 0.0;
@@ -290,30 +291,37 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
     };
     let border_color = alpha(config_color(&dock_config.border_color), visual_alpha);
     let border_width = f32::from(dock_config.border_width);
+    let use_native_border =
+        dock_config.border_style == config::BorderStyle::Solid || border_width <= 0.0;
     let pill = container(padded_pill_contents)
         .style(move |theme: &iced::Theme| iced::widget::container::Style {
             background: Some(dock_background),
             text_color: Some(alpha(theme.palette().text, visual_alpha)),
             border: iced::Border {
                 radius: f32::from(dock_config.corner_radius).into(),
-                width: 0.0,
+                width: if use_native_border { border_width } else { 0.0 },
                 color: border_color,
             },
             ..Default::default()
         })
         .padding(2)
         .width(Length::Shrink);
-    let bordered_pill = stack![
-        pill,
-        iced::widget::canvas(PillBorderCanvas {
-            style: dock_config.border_style,
-            width: border_width,
-            color: border_color,
-            radius: f32::from(dock_config.corner_radius),
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-    ];
+    let bordered_pill: Element<'_, Message> = if use_native_border {
+        pill.into()
+    } else {
+        stack![
+            pill,
+            iced::widget::canvas(PillBorderCanvas {
+                style: dock_config.border_style,
+                width: border_width,
+                color: border_color,
+                radius: f32::from(dock_config.corner_radius),
+            })
+            .width(Length::Fill)
+            .height(Length::Fill)
+        ]
+        .into()
+    };
     let measured_pill =
         iced::widget::sensor::Sensor::new(bordered_pill).on_resize(|size| Message::PillMeasured {
             width: size.width.ceil() as u32,

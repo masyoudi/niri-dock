@@ -2,6 +2,7 @@ use std::env;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,7 @@ use super::state::NiriState;
 #[derive(Debug, Clone)]
 pub enum IpcUpdateKind {
     Connected,
-    Event(String),
+    Event(&'static str),
     Malformed(String),
     Disconnected(String),
 }
@@ -25,7 +26,7 @@ pub enum IpcUpdateKind {
 pub struct IpcUpdate {
     pub kind: IpcUpdateKind,
     pub received_at: Instant,
-    pub state: NiriState,
+    pub state: Option<Arc<NiriState>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -103,27 +104,32 @@ fn run_client<F>(socket_path: Option<PathBuf>, callback: F)
 where
     F: Fn(IpcUpdate) + Send + Sync + 'static,
 {
-    let mut state = NiriState::default();
+    let mut state = Arc::new(NiriState::default());
     let mut error_notified = false;
 
     loop {
         let result = snapshot_from_path(socket_path.as_deref());
         match result {
             Ok((workspaces, windows)) => {
-                state.replace_snapshots(workspaces, windows);
+                Arc::make_mut(&mut state).replace_snapshots(workspaces, windows);
                 error_notified = false;
-                notify(&callback, IpcUpdateKind::Connected, &state, Instant::now());
+                notify(
+                    &callback,
+                    IpcUpdateKind::Connected,
+                    Some(&state),
+                    Instant::now(),
+                );
                 match stream_events(socket_path.as_deref(), &mut state, &callback) {
                     Ok(()) => notify(
                         &callback,
                         IpcUpdateKind::Disconnected("event stream closed".to_owned()),
-                        &state,
+                        None,
                         Instant::now(),
                     ),
                     Err(error) => notify(
                         &callback,
                         IpcUpdateKind::Disconnected(error),
-                        &state,
+                        None,
                         Instant::now(),
                     ),
                 }
@@ -132,7 +138,7 @@ where
                 notify(
                     &callback,
                     IpcUpdateKind::Disconnected(error),
-                    &state,
+                    None,
                     Instant::now(),
                 );
                 error_notified = true;
@@ -180,7 +186,7 @@ fn set_request_timeouts(stream: &UnixStream) -> std::io::Result<()> {
 
 fn stream_events<F>(
     path: Option<&std::path::Path>,
-    state: &mut NiriState,
+    state: &mut Arc<NiriState>,
     callback: &F,
 ) -> Result<(), String>
 where
@@ -203,7 +209,7 @@ where
                 notify(
                     callback,
                     IpcUpdateKind::Malformed(error.to_string()),
-                    state,
+                    None,
                     received_at,
                 );
                 continue;
@@ -212,19 +218,19 @@ where
         let parsed = match parse_wire_event(&value) {
             Ok(parsed) => parsed,
             Err(error) => {
-                notify(
-                    callback,
-                    IpcUpdateKind::Malformed(error),
-                    state,
-                    received_at,
-                );
+                notify(callback, IpcUpdateKind::Malformed(error), None, received_at);
                 continue;
             }
         };
         if let Some(event) = parsed {
-            let kind = event_name(&event).to_owned();
-            if state.apply(event) {
-                notify(callback, IpcUpdateKind::Event(kind), state, received_at);
+            let kind = event_name(&event);
+            if Arc::make_mut(state).apply(event) {
+                notify(
+                    callback,
+                    IpcUpdateKind::Event(kind),
+                    Some(state),
+                    received_at,
+                );
             }
         }
     }
@@ -244,13 +250,17 @@ fn event_name(event: &CompositorEvent) -> &'static str {
     }
 }
 
-fn notify<F>(callback: &F, kind: IpcUpdateKind, state: &NiriState, received_at: Instant)
-where
+fn notify<F>(
+    callback: &F,
+    kind: IpcUpdateKind,
+    state: Option<&Arc<NiriState>>,
+    received_at: Instant,
+) where
     F: Fn(IpcUpdate),
 {
     callback(IpcUpdate {
         kind,
         received_at,
-        state: state.clone(),
+        state: state.map(Arc::clone),
     });
 }
