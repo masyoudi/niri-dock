@@ -28,8 +28,8 @@ mod domain;
 mod niri;
 mod ui;
 use app::{
-    ColorPickerState, ColorTarget, ContextTarget, DesktopApp, DragSource, Message, PickerSpike,
-    SettingsChange, SettingsChoiceOption, SettingsChoiceTarget, SettingsFocusTarget,
+    ColorPickerState, ColorTarget, ContextTarget, DesktopApp, DockHoverItem, DragSource, Message,
+    PickerSpike, SettingsChange, SettingsChoiceOption, SettingsChoiceTarget, SettingsFocusTarget,
     SettingsInputTarget, SettingsSliderTarget, schedule_hide, subscription, update,
 };
 use ui::{context_item_anchor, dock_view, popup_view, *};
@@ -878,10 +878,13 @@ fn popup_input_region_message(id: iced::window::Id, state: &PickerSpike) -> Mess
     }
 }
 
-fn config_path_display() -> String {
-    config::config_path()
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|error| format!("unavailable ({error})"))
+fn config_path_display() -> &'static str {
+    static CONFIG_PATH: OnceLock<String> = OnceLock::new();
+    CONFIG_PATH.get_or_init(|| {
+        config::config_path()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|error| format!("unavailable ({error})"))
+    })
 }
 
 fn namespace() -> String {

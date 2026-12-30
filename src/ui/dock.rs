@@ -76,8 +76,9 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
         visual_alpha = 0.0;
         slide_progress = 0.0;
     }
+    let now = Instant::now();
     let apps_icon_size = (icon_size * 2.0 / 3.0).max(16.0);
-    let apps_hover_scale = hover_scale(state, "apps-grid");
+    let apps_hover_scale = hover_scale(state, DockHoverItem::AppsGrid, now);
     let apps_icon = iced::widget::svg(apps_grid_icon())
         .opacity(visual_alpha)
         .width(Length::Fixed(apps_icon_size * apps_hover_scale))
@@ -100,7 +101,7 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
         .style(move |theme, status| application_button_style(theme, status, false, visual_alpha))
         .on_press(Message::TogglePicker),
     )
-    .on_enter(Message::DockItemHovered("apps-grid".to_owned()))
+    .on_enter(Message::DockItemHovered(DockHoverItem::AppsGrid))
     .on_exit(Message::DockItemHoverLeft);
     let spacing = f32::from(state.config.dock.spacing);
     let button_padding = f32::from(state.config.dock.padding);
@@ -130,8 +131,8 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
         let dragged = drag_is_active(state)
             && matches!(state.drag_source.as_ref(), Some(DragSource::Pin(source)) if source == &pin.desktop_file);
         let item_alpha = visual_alpha * if dragged { 0.34 } else { 1.0 };
-        let hover_key = pin.desktop_file.clone();
-        let hover_multiplier = hover_scale(state, &hover_key);
+        let hover_key = DockHoverItem::Pin(index);
+        let hover_multiplier = hover_scale(state, hover_key, now);
         let item: Element<'_, Message> = icon_path.as_ref()
             .map(|path| icon_element(path, icon_size, item_alpha))
             .unwrap_or_else(|| text(name).size(12).style(move |theme: &iced::Theme| iced::widget::text::Style { color: Some(alpha(theme.palette().text, item_alpha)) }).into());
@@ -189,8 +190,8 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
         let icon_path = app.and_then(app_icon_path)
             .or_else(|| window.app_id.as_deref().and_then(resolve_icon))
             .or_else(|| resolve_icon("application-x-executable"));
-        let hover_key = format!("window:{}", window.id.0);
-        let hover_multiplier = hover_scale(state, &hover_key);
+        let hover_key = DockHoverItem::Window(window.id.0);
+        let hover_multiplier = hover_scale(state, hover_key, now);
         let dragged = drag_is_active(state)
             && matches!(state.drag_source.as_ref(), Some(DragSource::Running { window_id, .. }) if *window_id == window.id.0);
         let item_alpha = visual_alpha * if dragged { 0.34 } else { 1.0 };

@@ -16,18 +16,6 @@ pub(crate) fn settings_view(state: &PickerSpike) -> Element<'_, Message> {
             "Background mode",
             SettingsChoiceTarget::BackgroundMode,
             state,
-            vec![
-                (
-                    "Solid",
-                    SettingsChange::BackgroundMode(BackgroundMode::Solid),
-                    draft.dock.background_mode == BackgroundMode::Solid,
-                ),
-                (
-                    "Gradient",
-                    SettingsChange::BackgroundMode(BackgroundMode::LinearGradient),
-                    draft.dock.background_mode == BackgroundMode::LinearGradient,
-                ),
-            ],
         ));
     if draft.dock.background_mode == BackgroundMode::LinearGradient {
         fields = fields
@@ -60,28 +48,6 @@ pub(crate) fn settings_view(state: &PickerSpike) -> Element<'_, Message> {
             "Border style",
             SettingsChoiceTarget::BorderStyle,
             state,
-            vec![
-                (
-                    "Solid",
-                    SettingsChange::BorderStyle(BorderStyle::Solid),
-                    draft.dock.border_style == BorderStyle::Solid,
-                ),
-                (
-                    "Dashed",
-                    SettingsChange::BorderStyle(BorderStyle::Dashed),
-                    draft.dock.border_style == BorderStyle::Dashed,
-                ),
-                (
-                    "Dotted",
-                    SettingsChange::BorderStyle(BorderStyle::Dotted),
-                    draft.dock.border_style == BorderStyle::Dotted,
-                ),
-                (
-                    "Double",
-                    SettingsChange::BorderStyle(BorderStyle::Double),
-                    draft.dock.border_style == BorderStyle::Double,
-                ),
-            ],
         ))
         .push(settings_color_row(
             "Border color",
@@ -174,91 +140,26 @@ pub(crate) fn settings_view(state: &PickerSpike) -> Element<'_, Message> {
             "Scrollbar",
             SettingsChoiceTarget::Scrollbar,
             state,
-            vec![
-                (
-                    "Hidden",
-                    SettingsChange::Scrollbar(ScrollbarMode::Hidden),
-                    draft.dock.scrollbar == ScrollbarMode::Hidden,
-                ),
-                (
-                    "Automatic",
-                    SettingsChange::Scrollbar(ScrollbarMode::Automatic),
-                    draft.dock.scrollbar == ScrollbarMode::Automatic,
-                ),
-            ],
         ))
         .push(settings_choice_row(
             "Indicator",
             SettingsChoiceTarget::Indicator,
             state,
-            vec![
-                (
-                    "Dot",
-                    SettingsChange::Indicator(IndicatorStyle::Dot),
-                    draft.dock.indicator_style == IndicatorStyle::Dot,
-                ),
-                (
-                    "Pill",
-                    SettingsChange::Indicator(IndicatorStyle::Pill),
-                    draft.dock.indicator_style == IndicatorStyle::Pill,
-                ),
-                (
-                    "Bordered",
-                    SettingsChange::Indicator(IndicatorStyle::Bordered),
-                    draft.dock.indicator_style == IndicatorStyle::Bordered,
-                ),
-            ],
         ))
         .push(settings_choice_row(
             "Visibility",
             SettingsChoiceTarget::Visibility,
             state,
-            vec![
-                (
-                    "Auto-hide",
-                    SettingsChange::Visibility(VisibilityMode::AutoHide),
-                    draft.behavior.visibility == VisibilityMode::AutoHide,
-                ),
-                (
-                    "Always visible",
-                    SettingsChange::Visibility(VisibilityMode::AlwaysVisible),
-                    draft.behavior.visibility == VisibilityMode::AlwaysVisible,
-                ),
-            ],
         ))
         .push(settings_choice_row(
             "Animation",
             SettingsChoiceTarget::Animation,
             state,
-            vec![
-                (
-                    "Fade",
-                    SettingsChange::Animation(AnimationStyle::Fade),
-                    draft.behavior.animation_style == AnimationStyle::Fade,
-                ),
-                (
-                    "Slide",
-                    SettingsChange::Animation(AnimationStyle::Slide),
-                    draft.behavior.animation_style == AnimationStyle::Slide,
-                ),
-            ],
         ))
         .push(settings_choice_row(
             "Workspaces",
             SettingsChoiceTarget::Workspaces,
             state,
-            vec![
-                (
-                    "Active",
-                    SettingsChange::Workspace(WorkspaceMode::ActiveWorkspace),
-                    draft.behavior.workspace_mode == WorkspaceMode::ActiveWorkspace,
-                ),
-                (
-                    "All",
-                    SettingsChange::Workspace(WorkspaceMode::AllWorkspaces),
-                    draft.behavior.workspace_mode == WorkspaceMode::AllWorkspaces,
-                ),
-            ],
         ))
         .push(settings_slider_row(
             state,
@@ -354,7 +255,7 @@ pub(crate) fn settings_view(state: &PickerSpike) -> Element<'_, Message> {
             ]
             .spacing(8),
             text(status).size(11),
-            text(format!("Config: {}", config_path_display())).size(9),
+            text(settings_config_label()).size(9),
         ]
         .spacing(8),
     )
@@ -456,65 +357,111 @@ pub(crate) fn settings_input_id(target: SettingsInputTarget) -> &'static str {
     }
 }
 
+fn settings_config_label() -> &'static str {
+    static CONFIG_LABEL: OnceLock<String> = OnceLock::new();
+    CONFIG_LABEL.get_or_init(|| format!("Config: {}", config_path_display()))
+}
+
+const BACKGROUND_MODE_OPTIONS: &[SettingsChoiceOption] = &[
+    SettingsChoiceOption {
+        label: "Solid",
+        change: SettingsChange::BackgroundMode(BackgroundMode::Solid),
+    },
+    SettingsChoiceOption {
+        label: "Gradient",
+        change: SettingsChange::BackgroundMode(BackgroundMode::LinearGradient),
+    },
+];
+
+const BORDER_STYLE_OPTIONS: &[SettingsChoiceOption] = &[
+    SettingsChoiceOption {
+        label: "Solid",
+        change: SettingsChange::BorderStyle(BorderStyle::Solid),
+    },
+    SettingsChoiceOption {
+        label: "Dashed",
+        change: SettingsChange::BorderStyle(BorderStyle::Dashed),
+    },
+    SettingsChoiceOption {
+        label: "Dotted",
+        change: SettingsChange::BorderStyle(BorderStyle::Dotted),
+    },
+    SettingsChoiceOption {
+        label: "Double",
+        change: SettingsChange::BorderStyle(BorderStyle::Double),
+    },
+];
+
+const SCROLLBAR_OPTIONS: &[SettingsChoiceOption] = &[
+    SettingsChoiceOption {
+        label: "Hidden",
+        change: SettingsChange::Scrollbar(ScrollbarMode::Hidden),
+    },
+    SettingsChoiceOption {
+        label: "Automatic",
+        change: SettingsChange::Scrollbar(ScrollbarMode::Automatic),
+    },
+];
+
+const INDICATOR_OPTIONS: &[SettingsChoiceOption] = &[
+    SettingsChoiceOption {
+        label: "Dot",
+        change: SettingsChange::Indicator(IndicatorStyle::Dot),
+    },
+    SettingsChoiceOption {
+        label: "Pill",
+        change: SettingsChange::Indicator(IndicatorStyle::Pill),
+    },
+    SettingsChoiceOption {
+        label: "Bordered",
+        change: SettingsChange::Indicator(IndicatorStyle::Bordered),
+    },
+];
+
+const VISIBILITY_OPTIONS: &[SettingsChoiceOption] = &[
+    SettingsChoiceOption {
+        label: "Auto-hide",
+        change: SettingsChange::Visibility(VisibilityMode::AutoHide),
+    },
+    SettingsChoiceOption {
+        label: "Always visible",
+        change: SettingsChange::Visibility(VisibilityMode::AlwaysVisible),
+    },
+];
+
+const ANIMATION_OPTIONS: &[SettingsChoiceOption] = &[
+    SettingsChoiceOption {
+        label: "Fade",
+        change: SettingsChange::Animation(AnimationStyle::Fade),
+    },
+    SettingsChoiceOption {
+        label: "Slide",
+        change: SettingsChange::Animation(AnimationStyle::Slide),
+    },
+];
+
+const WORKSPACE_OPTIONS: &[SettingsChoiceOption] = &[
+    SettingsChoiceOption {
+        label: "Active",
+        change: SettingsChange::Workspace(WorkspaceMode::ActiveWorkspace),
+    },
+    SettingsChoiceOption {
+        label: "All",
+        change: SettingsChange::Workspace(WorkspaceMode::AllWorkspaces),
+    },
+];
+
 pub(crate) fn settings_choice_options(
     target: SettingsChoiceTarget,
-) -> Vec<(&'static str, SettingsChange)> {
+) -> &'static [SettingsChoiceOption] {
     match target {
-        SettingsChoiceTarget::BackgroundMode => vec![
-            (
-                "Solid",
-                SettingsChange::BackgroundMode(BackgroundMode::Solid),
-            ),
-            (
-                "Gradient",
-                SettingsChange::BackgroundMode(BackgroundMode::LinearGradient),
-            ),
-        ],
-        SettingsChoiceTarget::BorderStyle => vec![
-            ("Solid", SettingsChange::BorderStyle(BorderStyle::Solid)),
-            ("Dashed", SettingsChange::BorderStyle(BorderStyle::Dashed)),
-            ("Dotted", SettingsChange::BorderStyle(BorderStyle::Dotted)),
-            ("Double", SettingsChange::BorderStyle(BorderStyle::Double)),
-        ],
-        SettingsChoiceTarget::Scrollbar => vec![
-            ("Hidden", SettingsChange::Scrollbar(ScrollbarMode::Hidden)),
-            (
-                "Automatic",
-                SettingsChange::Scrollbar(ScrollbarMode::Automatic),
-            ),
-        ],
-        SettingsChoiceTarget::Indicator => vec![
-            ("Dot", SettingsChange::Indicator(IndicatorStyle::Dot)),
-            ("Pill", SettingsChange::Indicator(IndicatorStyle::Pill)),
-            (
-                "Bordered",
-                SettingsChange::Indicator(IndicatorStyle::Bordered),
-            ),
-        ],
-        SettingsChoiceTarget::Visibility => vec![
-            (
-                "Auto-hide",
-                SettingsChange::Visibility(VisibilityMode::AutoHide),
-            ),
-            (
-                "Always visible",
-                SettingsChange::Visibility(VisibilityMode::AlwaysVisible),
-            ),
-        ],
-        SettingsChoiceTarget::Animation => vec![
-            ("Fade", SettingsChange::Animation(AnimationStyle::Fade)),
-            ("Slide", SettingsChange::Animation(AnimationStyle::Slide)),
-        ],
-        SettingsChoiceTarget::Workspaces => vec![
-            (
-                "Active",
-                SettingsChange::Workspace(WorkspaceMode::ActiveWorkspace),
-            ),
-            (
-                "All",
-                SettingsChange::Workspace(WorkspaceMode::AllWorkspaces),
-            ),
-        ],
+        SettingsChoiceTarget::BackgroundMode => BACKGROUND_MODE_OPTIONS,
+        SettingsChoiceTarget::BorderStyle => BORDER_STYLE_OPTIONS,
+        SettingsChoiceTarget::Scrollbar => SCROLLBAR_OPTIONS,
+        SettingsChoiceTarget::Indicator => INDICATOR_OPTIONS,
+        SettingsChoiceTarget::Visibility => VISIBILITY_OPTIONS,
+        SettingsChoiceTarget::Animation => ANIMATION_OPTIONS,
+        SettingsChoiceTarget::Workspaces => WORKSPACE_OPTIONS,
     }
 }
 
@@ -626,25 +573,12 @@ pub(super) fn settings_choice_row(
     label: &'static str,
     target: SettingsChoiceTarget,
     state: &PickerSpike,
-    choices: Vec<(&'static str, SettingsChange, bool)>,
 ) -> Element<'static, Message> {
-    let options: Vec<_> = choices
-        .iter()
-        .map(|(label, change, _)| SettingsChoiceOption {
-            label,
-            change: change.clone(),
-        })
-        .collect();
-    let selected = choices
-        .iter()
-        .find(|(_, _, selected)| *selected)
-        .map(|(label, change, _)| SettingsChoiceOption {
-            label,
-            change: change.clone(),
-        });
+    let options = settings_choice_options(target);
+    let selected = options.get(selected_settings_choice(&state.settings_draft, target));
     let keyboard_open = state.open_settings_choice == Some(target);
     let highlighted = state.settings_choice_cursor;
-    let native = iced::widget::pick_list(options.clone(), selected, |option| {
+    let native = iced::widget::pick_list(options, selected, |option| {
         Message::ChooseSettingsChoice(option.change)
     })
     .width(Length::Fill)
@@ -676,7 +610,7 @@ pub(super) fn settings_choice_row(
 
 struct AccessiblePickList<'a> {
     content: Element<'a, Message>,
-    options: Vec<SettingsChoiceOption>,
+    options: &'static [SettingsChoiceOption],
     keyboard_open: bool,
     highlighted: usize,
     menu_class: iced::widget::overlay::menu::StyleFn<'static, iced::Theme>,
@@ -691,7 +625,7 @@ struct AccessiblePickListState {
 impl<'a> AccessiblePickList<'a> {
     fn new(
         content: impl Into<Element<'a, Message>>,
-        options: Vec<SettingsChoiceOption>,
+        options: &'static [SettingsChoiceOption],
         keyboard_open: bool,
         highlighted: usize,
     ) -> Self {
@@ -824,7 +758,7 @@ impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> for Accessible
             let bounds = layout.bounds();
             let menu = iced::widget::overlay::menu::Menu::new(
                 &mut state.menu,
-                &self.options,
+                self.options,
                 &mut state.hovered_option,
                 |option| Message::ChooseSettingsChoice(option.change),
                 None,

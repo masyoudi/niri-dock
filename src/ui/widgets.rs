@@ -570,10 +570,10 @@ pub(crate) fn persist_settings(state: &PickerSpike) {
     }
 }
 
-pub(crate) fn hover_scale(state: &PickerSpike, item: &str) -> f32 {
-    if let Some(animation) = state.hover_animations.get(item) {
-        animation.interpolate_with(|scale| scale, Instant::now())
-    } else if state.hovered_item.as_deref() == Some(item) {
+pub(crate) fn hover_scale(state: &PickerSpike, item: DockHoverItem, now: Instant) -> f32 {
+    if let Some(animation) = state.hover_animations.get(&item) {
+        animation.interpolate_with(|scale| scale, now)
+    } else if state.hovered_item == Some(item) {
         f32::from(state.config.dock.hover_scale_percent) / 100.0
     } else {
         1.0
@@ -602,35 +602,33 @@ pub(crate) fn dock_hover_easing(progress: f32) -> f32 {
     3.0 * inverse * inverse * t * y1 + 3.0 * inverse * t * t * y2 + t * t * t
 }
 
-pub(crate) fn set_hover_target(state: &mut PickerSpike, target: Option<String>, now: Instant) {
+pub(crate) fn set_hover_target(
+    state: &mut PickerSpike,
+    target: Option<DockHoverItem>,
+    now: Instant,
+) {
     if state.hovered_item == target {
         return;
     }
     let duration = Duration::from_millis(u64::from(state.config.dock.hover_animation_ms));
     let old_scale = state
         .hovered_item
-        .as_deref()
-        .map(|item| (item.to_owned(), hover_scale(state, item)));
-    let old = state.hovered_item.take();
+        .map(|item| (item, hover_scale(state, item, now)));
+    state.hovered_item = None;
     let scale_target = f32::from(state.config.dock.hover_scale_percent) / 100.0;
-    if let Some(item) = old {
-        let from = old_scale.map(|(_, scale)| scale).unwrap_or(1.0);
+    if let Some((item, from)) = old_scale {
         state.hover_animations.remove(&item);
-        if duration.is_zero() || (from - 1.0).abs() < f32::EPSILON {
-            state.hover_animations.remove(&item);
-        } else {
+        if !duration.is_zero() && (from - 1.0).abs() >= f32::EPSILON {
             state
                 .hover_animations
                 .insert(item, hover_animation(from, 1.0, duration, now));
         }
     }
     if let Some(item) = target {
-        let from = hover_scale(state, &item);
+        let from = hover_scale(state, item, now);
         state.hover_animations.remove(&item);
-        state.hovered_item = Some(item.clone());
-        if duration.is_zero() || (from - scale_target).abs() < f32::EPSILON {
-            state.hover_animations.remove(&item);
-        } else {
+        state.hovered_item = Some(item);
+        if !duration.is_zero() && (from - scale_target).abs() >= f32::EPSILON {
             state
                 .hover_animations
                 .insert(item, hover_animation(from, scale_target, duration, now));
