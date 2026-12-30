@@ -72,6 +72,7 @@ pub struct BehaviorConfig {
     pub animation_duration_ms: u16,
     pub trigger_thickness_px: u8,
     pub workspace_mode: WorkspaceMode,
+    pub renderer_backend: RendererBackend,
     pub monitor: Option<String>,
 }
 
@@ -85,6 +86,7 @@ impl Default for BehaviorConfig {
             animation_duration_ms: 220,
             trigger_thickness_px: 12,
             workspace_mode: WorkspaceMode::ActiveWorkspace,
+            renderer_backend: RendererBackend::Vulkan,
             monitor: None,
         }
     }
@@ -164,6 +166,14 @@ pub enum AnimationStyle {
 pub enum WorkspaceMode {
     ActiveWorkspace,
     AllWorkspaces,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RendererBackend {
+    Vulkan,
+    Gl,
+    Auto,
 }
 
 impl Config {

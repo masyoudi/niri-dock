@@ -42,7 +42,7 @@ rustdoc-args = [
 all-features = true
 
 [features]
-default = ["wgpu/default"]
+default = ["wgpu/parking_lot", "wgpu/vulkan", "wgpu/gles"]
 geometry = [
     "iced_graphics/geometry",
     "lyon",

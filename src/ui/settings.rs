@@ -161,6 +161,11 @@ pub(crate) fn settings_view(state: &PickerSpike) -> Element<'_, Message> {
             SettingsChoiceTarget::Workspaces,
             state,
         ))
+        .push(settings_choice_row(
+            "Renderer",
+            SettingsChoiceTarget::RendererBackend,
+            state,
+        ))
         .push(settings_slider_row(
             state,
             SettingsSliderTarget::ShowDelay,
@@ -339,6 +344,7 @@ pub(crate) fn settings_focus_order(draft: &Config) -> Vec<SettingsFocusTarget> {
         SettingsFocusTarget::Choice(SettingsChoiceTarget::Visibility),
         SettingsFocusTarget::Choice(SettingsChoiceTarget::Animation),
         SettingsFocusTarget::Choice(SettingsChoiceTarget::Workspaces),
+        SettingsFocusTarget::Choice(SettingsChoiceTarget::RendererBackend),
         SettingsFocusTarget::Slider(SettingsSliderTarget::ShowDelay),
         SettingsFocusTarget::Slider(SettingsSliderTarget::HideDelay),
         SettingsFocusTarget::Slider(SettingsSliderTarget::AnimationDuration),
@@ -451,6 +457,21 @@ const WORKSPACE_OPTIONS: &[SettingsChoiceOption] = &[
     },
 ];
 
+const RENDERER_BACKEND_OPTIONS: &[SettingsChoiceOption] = &[
+    SettingsChoiceOption {
+        label: "Vulkan",
+        change: SettingsChange::RendererBackend(RendererBackend::Vulkan),
+    },
+    SettingsChoiceOption {
+        label: "OpenGL (EGL)",
+        change: SettingsChange::RendererBackend(RendererBackend::Gl),
+    },
+    SettingsChoiceOption {
+        label: "Auto (Vulkan/GL)",
+        change: SettingsChange::RendererBackend(RendererBackend::Auto),
+    },
+];
+
 pub(crate) fn settings_choice_options(
     target: SettingsChoiceTarget,
 ) -> &'static [SettingsChoiceOption] {
@@ -462,6 +483,7 @@ pub(crate) fn settings_choice_options(
         SettingsChoiceTarget::Visibility => VISIBILITY_OPTIONS,
         SettingsChoiceTarget::Animation => ANIMATION_OPTIONS,
         SettingsChoiceTarget::Workspaces => WORKSPACE_OPTIONS,
+        SettingsChoiceTarget::RendererBackend => RENDERER_BACKEND_OPTIONS,
     }
 }
 
@@ -494,6 +516,11 @@ pub(crate) fn selected_settings_choice(draft: &Config, target: SettingsChoiceTar
         SettingsChoiceTarget::Workspaces => {
             usize::from(draft.behavior.workspace_mode == WorkspaceMode::AllWorkspaces)
         }
+        SettingsChoiceTarget::RendererBackend => match draft.behavior.renderer_backend {
+            RendererBackend::Vulkan => 0,
+            RendererBackend::Gl => 1,
+            RendererBackend::Auto => 2,
+        },
     }
 }
 

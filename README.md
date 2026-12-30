@@ -149,6 +149,7 @@ match_app_ids = ["firefox"]
 | `animation_duration_ms` | Show/hide animation duration, up to 10,000 ms. |
 | `trigger_thickness_px` | Bottom-edge trigger region, 1–64 pixels. |
 | `workspace_mode` | `"active-workspace"` to show windows from the active workspace, or `"all-workspaces"`. |
+| `renderer_backend` | `"vulkan"` (default, avoids loading OpenGL/EGL), `"gl"` (OpenGL/EGL fallback), or `"auto"` (Vulkan and OpenGL/EGL). Overridden by `WGPU_BACKEND`. Changing this setting requires restarting the dock. |
 | `monitor` | Optional output connector name, such as `"DP-1"`. Leave unset for automatic selection. Changing this setting requires restarting the dock. |
 
 ### Pinned applications
@@ -210,6 +211,9 @@ vendor/        local iced_wgpu patch used by Cargo
 - **The dock does not appear:** check `behavior.visibility`, the trigger thickness, and whether the pointer reaches the bottom edge. Try `"always-visible"` while diagnosing auto-hide.
 - **A config change does not load:** check the path printed at startup, TOML syntax, allowed ranges, and spelling. Unknown keys are rejected. Use the Settings panel to restore defaults or correct the file.
 - **The selected monitor did not change:** monitor selection is applied when the dock starts; restart it after saving the connector name.
+- **Renderer backend / Vulkan issues:** `behavior.renderer_backend` defaults to `"vulkan"` to avoid loading OpenGL/EGL. On systems or VMs without working Vulkan, set it to `"gl"` or `"auto"` and restart the dock (or override it at launch with `WGPU_BACKEND`).
+- **Hybrid GPU selection:** the vendored renderer defaults to `PowerPreference::LowPower` to prefer an integrated GPU. If an external monitor is wired directly to a discrete GPU or you need discrete GPU rendering, launch with `WGPU_POWER_PREF=high`.
+- **High memory usage from software Vulkan drivers:** on some distributions, the Vulkan loader also loads software ICDs such as Mesa Lavapipe (`lvp_icd` / `libLLVM`). To restrict loading to a single hardware driver, launch with `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/<driver>.json` (for example, `intel_icd.x86_64.json` on Intel). That path is GPU- and distro-specific and disables software fallback.
 - **Cargo reports a missing native library:** install the matching GLib/GIO development package and `pkg-config`, then rerun Cargo.
 
 ## Vendored Iced renderer

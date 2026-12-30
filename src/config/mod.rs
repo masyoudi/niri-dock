@@ -5,7 +5,7 @@ mod validation;
 pub use loader::{config_path, load_user_config, save_user_config};
 pub use schema::{
     AnimationStyle, BackgroundMode, BorderStyle, Config, DockConfig, IndicatorStyle,
-    PinnedApplicationConfig, ScrollbarMode, VisibilityMode, WorkspaceMode,
+    PinnedApplicationConfig, RendererBackend, ScrollbarMode, VisibilityMode, WorkspaceMode,
 };
 pub use validation::ConfigValidationError;
 

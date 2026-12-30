@@ -1,6 +1,7 @@
 use config::{
     AnimationStyle, BackgroundMode, BorderStyle, Config, IndicatorStyle, PinnedApplicationConfig,
-    ScrollbarMode, VisibilityMode, WorkspaceMode, dock_items_width, dock_pill_height,
+    RendererBackend, ScrollbarMode, VisibilityMode, WorkspaceMode, dock_items_width,
+    dock_pill_height,
 };
 use gio::prelude::*;
 use iced::keyboard::{self, Key, key::Named};
@@ -406,6 +407,7 @@ fn edit_settings_draft(state: &mut PickerSpike, change: SettingsChange) {
         SettingsChange::Visibility(value) => draft.behavior.visibility = value,
         SettingsChange::Animation(value) => draft.behavior.animation_style = value,
         SettingsChange::Workspace(value) => draft.behavior.workspace_mode = value,
+        SettingsChange::RendererBackend(value) => draft.behavior.renderer_backend = value,
         SettingsChange::ShowDelay(value) => draft.behavior.show_delay_ms = value,
         SettingsChange::HideDelay(value) => draft.behavior.hide_delay_ms = value,
         SettingsChange::AnimationDuration(value) => draft.behavior.animation_duration_ms = value,
@@ -442,6 +444,8 @@ fn apply_settings_draft(state: &mut PickerSpike) -> Task<Message> {
     }
 
     let monitor_changed = state.config.behavior.monitor != candidate.behavior.monitor;
+    let backend_changed =
+        state.config.behavior.renderer_backend != candidate.behavior.renderer_backend;
     state.config = candidate.clone();
     state.settings_draft = candidate;
     state.opacity = f32::from(state.config.dock.opacity_percent);
@@ -462,10 +466,20 @@ fn apply_settings_draft(state: &mut PickerSpike) -> Task<Message> {
         state.dock_visible,
         state.config.behavior.animation_duration_ms,
     );
-    state.settings_status = Some(if monitor_changed {
-        "Settings saved. The selected monitor takes effect after restarting the dock.".to_owned()
-    } else {
-        "Settings saved and applied.".to_owned()
+    state.settings_status = Some(match (monitor_changed, backend_changed) {
+        (true, true) => {
+            "Settings saved. Monitor and renderer backend take effect after restarting the dock."
+                .to_owned()
+        }
+        (true, false) => {
+            "Settings saved. The selected monitor takes effect after restarting the dock."
+                .to_owned()
+        }
+        (false, true) => {
+            "Settings saved. The renderer backend takes effect after restarting the dock."
+                .to_owned()
+        }
+        (false, false) => "Settings saved and applied.".to_owned(),
     });
 
     state
@@ -942,6 +956,12 @@ fn main() -> Result<(), iced_exwlshell::Error> {
             )),
         ),
     };
+    let default_backends = match initial_config.behavior.renderer_backend {
+        RendererBackend::Vulkan => iced_wgpu::wgpu::Backends::VULKAN,
+        RendererBackend::Gl => iced_wgpu::wgpu::Backends::GL,
+        RendererBackend::Auto => iced_wgpu::wgpu::Backends::VULKAN | iced_wgpu::wgpu::Backends::GL,
+    };
+    iced_wgpu::settings::set_default_backends(default_backends);
     let initial_dock_height = dock_height_from_config(&initial_config.dock);
     let initial_surface_height = dock_pill_height(&initial_config.dock)
         .saturating_add(u32::from(initial_config.dock.inset_px));

@@ -85,6 +85,7 @@ pub(super) enum SettingsChoiceTarget {
     Visibility,
     Animation,
     Workspaces,
+    RendererBackend,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +141,7 @@ pub(super) enum SettingsChange {
     Visibility(VisibilityMode),
     Animation(AnimationStyle),
     Workspace(WorkspaceMode),
+    RendererBackend(RendererBackend),
     ShowDelay(u16),
     HideDelay(u16),
     AnimationDuration(u16),

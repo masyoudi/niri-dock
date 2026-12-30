@@ -83,7 +83,7 @@ impl Compositor {
 
         let adapter_options = wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::from_env()
-                .unwrap_or(wgpu::PowerPreference::HighPerformance),
+                .unwrap_or(wgpu::PowerPreference::LowPower),
             compatible_surface: compatible_surface.as_ref(),
             force_fallback_adapter: false,
         };

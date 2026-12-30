@@ -1,6 +1,50 @@
 //! Configure a renderer.
 use crate::core::{Font, Pixels};
 use crate::graphics::{self, Antialiasing};
+use std::sync::atomic::{AtomicU8, Ordering};
+
+const BACKEND_VULKAN: u8 = 0;
+const BACKEND_GL: u8 = 1;
+const BACKEND_AUTO: u8 = 2;
+
+static DEFAULT_BACKENDS: AtomicU8 = AtomicU8::new(BACKEND_VULKAN);
+
+/// Sets the default [`wgpu::Backends`] used when [`Settings::default`] is
+/// constructed and `WGPU_BACKEND` is not set.
+pub fn set_default_backends(backends: wgpu::Backends) {
+    let value = if backends == wgpu::Backends::GL {
+        BACKEND_GL
+    } else if backends.contains(wgpu::Backends::VULKAN | wgpu::Backends::GL) {
+        BACKEND_AUTO
+    } else {
+        BACKEND_VULKAN
+    };
+    DEFAULT_BACKENDS.store(value, Ordering::Relaxed);
+}
+
+fn default_backends() -> wgpu::Backends {
+    if let Ok(env) = std::env::var("WGPU_BACKEND") {
+        let mut parsed = wgpu::Backends::empty();
+        for item in env.split(',').map(|s| s.trim().to_ascii_lowercase()) {
+            match item.as_str() {
+                "vulkan" | "vk" => parsed |= wgpu::Backends::VULKAN,
+                "gl" | "gles" | "opengl" => parsed |= wgpu::Backends::GL,
+                "all" | "primary" | "auto" => {
+                    parsed |= wgpu::Backends::VULKAN | wgpu::Backends::GL;
+                }
+                _ => {}
+            }
+        }
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    match DEFAULT_BACKENDS.load(Ordering::Relaxed) {
+        BACKEND_GL => wgpu::Backends::GL,
+        BACKEND_AUTO => wgpu::Backends::VULKAN | wgpu::Backends::GL,
+        _ => wgpu::Backends::VULKAN,
+    }
+}
 
 /// The settings of a [`Renderer`].
 ///
@@ -33,7 +77,7 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             present_mode: wgpu::PresentMode::AutoVsync,
-            backends: wgpu::Backends::all(),
+            backends: default_backends(),
             default_font: Font::default(),
             default_text_size: Pixels(16.0),
             antialiasing: None,

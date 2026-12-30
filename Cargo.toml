@@ -11,6 +11,7 @@ iced_wgpu = { path = "vendor/iced_wgpu" }
 [dependencies]
 iced = { version = "0.14", default-features = false, features = ["advanced", "canvas", "crisp", "image", "svg", "tokio", "wayland", "web-colors", "wgpu"] }
 iced_runtime = "0.14"
+iced_wgpu = "0.14"
 iced_exwlshell = { version = "0.21.4", default-features = false, features = ["linux-theme-detection", "macros"] }
 exwlshellev = "0.21.4"
 gio = "0.21"
