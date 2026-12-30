@@ -1687,52 +1687,61 @@ pub(super) fn schedule_hide(state: &mut PickerSpike, id: iced::window::Id) -> Ta
 
 pub(super) fn subscription(state: &PickerSpike) -> Subscription<Message> {
     let pointer_events = pointer_events(state);
-    let key_events = iced::event::listen_with(|event, _status, _window| match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => match key.as_ref() {
-            Key::Named(Named::ArrowDown) => Some(Message::MoveSelection(1)),
-            Key::Named(Named::ArrowUp) => Some(Message::MoveSelection(-1)),
-            Key::Named(Named::Enter) => Some(Message::ActivateSelection),
-            Key::Named(Named::Escape) => Some(Message::EscapePressed),
+    let key_events = if state.settings_open {
+        iced::event::listen_with(|event, status, _window| match event {
+            iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                match key.as_ref() {
+                    Key::Named(Named::Escape) => Some(Message::EscapePressed),
+                    Key::Named(Named::Tab) => Some(if modifiers.shift() {
+                        Message::FocusPrevious
+                    } else {
+                        Message::FocusNext
+                    }),
+                    Key::Named(Named::Space) if status == iced::event::Status::Ignored => {
+                        Some(Message::OpenFocusedSettingsChoice)
+                    }
+                    Key::Named(Named::ArrowDown) if status == iced::event::Status::Ignored => {
+                        Some(Message::MoveSettingsChoice(1))
+                    }
+                    Key::Named(Named::ArrowUp) if status == iced::event::Status::Ignored => {
+                        Some(Message::MoveSettingsChoice(-1))
+                    }
+                    Key::Named(Named::Enter) if status == iced::event::Status::Ignored => {
+                        Some(Message::ActivateSettingsChoice)
+                    }
+                    Key::Named(Named::ArrowLeft) if status == iced::event::Status::Ignored => {
+                        Some(Message::AdjustSettingsSlider(-1))
+                    }
+                    Key::Named(Named::ArrowRight) if status == iced::event::Status::Ignored => {
+                        Some(Message::AdjustSettingsSlider(1))
+                    }
+                    _ => None,
+                }
+            }
             _ => None,
-        },
-        _ => None,
-    });
-    let settings_key_events = iced::event::listen_with(|event, status, _window| match event {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(Named::Tab),
-            modifiers,
-            ..
-        }) => Some(if modifiers.shift() {
-            Message::FocusPrevious
-        } else {
-            Message::FocusNext
-        }),
-        iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(Named::Space),
-            ..
-        }) if status == iced::event::Status::Ignored => Some(Message::OpenFocusedSettingsChoice),
-        iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(Named::ArrowDown),
-            ..
-        }) if status == iced::event::Status::Ignored => Some(Message::MoveSettingsChoice(1)),
-        iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(Named::ArrowUp),
-            ..
-        }) if status == iced::event::Status::Ignored => Some(Message::MoveSettingsChoice(-1)),
-        iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(Named::Enter),
-            ..
-        }) if status == iced::event::Status::Ignored => Some(Message::ActivateSettingsChoice),
-        iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(Named::ArrowLeft),
-            ..
-        }) if status == iced::event::Status::Ignored => Some(Message::AdjustSettingsSlider(-1)),
-        iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(Named::ArrowRight),
-            ..
-        }) if status == iced::event::Status::Ignored => Some(Message::AdjustSettingsSlider(1)),
-        _ => None,
-    });
+        })
+    } else if state.picker_open && state.context_target.is_none() {
+        iced::event::listen_with(|event, _status, _window| match event {
+            iced::Event::Keyboard(keyboard::Event::KeyPressed { key, .. }) => match key.as_ref() {
+                Key::Named(Named::ArrowDown) => Some(Message::MoveSelection(1)),
+                Key::Named(Named::ArrowUp) => Some(Message::MoveSelection(-1)),
+                Key::Named(Named::Enter) => Some(Message::ActivateSelection),
+                Key::Named(Named::Escape) => Some(Message::EscapePressed),
+                _ => None,
+            },
+            _ => None,
+        })
+    } else if state.picker_open {
+        iced::event::listen_with(|event, _status, _window| match event {
+            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(Named::Escape),
+                ..
+            }) => Some(Message::EscapePressed),
+            _ => None,
+        })
+    } else {
+        Subscription::none()
+    };
     let animation = if state.visibility_animation.is_animating(Instant::now())
         || !state.hover_animations.is_empty()
     {
@@ -1742,7 +1751,6 @@ pub(super) fn subscription(state: &PickerSpike) -> Subscription<Message> {
     };
     Subscription::batch([
         key_events,
-        settings_key_events,
         pointer_events,
         animation,
         iced::window::close_events().map(Message::WindowClosed),
