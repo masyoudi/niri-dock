@@ -1,9 +1,9 @@
 use super::popups::popup_frame;
 use super::settings::settings_view;
-use super::widgets::{
+use super::theme::{
     popup_app_row_style, popup_app_select_button_style, popup_ghost_button_style,
-    popup_inset_color, popup_scrollbar, popup_tab_style, popup_text_input_style,
-    popup_tooltip_style,
+    popup_inset_color, popup_scrollbar, popup_scrollbar_style, popup_tab_style,
+    popup_text_input_style, popup_tooltip_style,
 };
 use crate::app::CachedIconHandle;
 use crate::*;

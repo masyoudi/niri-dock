@@ -1,6 +1,7 @@
+use super::color_picker::color_picker_view;
 use super::picker::picker_view;
 use super::popups::{context_menu_view, context_popup_rect};
-use super::settings::{PillBorderCanvas, color_picker_view};
+use super::theme::*;
 use super::widgets::*;
 use crate::*;
 use iced::Radians;
@@ -409,4 +410,114 @@ pub(crate) fn popup_view(state: &PickerSpike) -> Element<'_, Message> {
         layers = layers.push(ghost);
     }
     layers.width(Length::Fill).height(Length::Fill).into()
+}
+
+struct PillBorderCanvas {
+    style: BorderStyle,
+    width: f32,
+    color: Color,
+    radius: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PillBorderCacheKey {
+    style: BorderStyle,
+    width: u32,
+    color: [u32; 4],
+    radius: u32,
+}
+
+impl PillBorderCacheKey {
+    fn from_canvas(canvas: &PillBorderCanvas) -> Self {
+        Self {
+            style: canvas.style,
+            width: canvas.width.to_bits(),
+            color: [
+                canvas.color.r.to_bits(),
+                canvas.color.g.to_bits(),
+                canvas.color.b.to_bits(),
+                canvas.color.a.to_bits(),
+            ],
+            radius: canvas.radius.to_bits(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct PillBorderCanvasState {
+    cache: iced::widget::canvas::Cache,
+    last_key: std::cell::Cell<Option<PillBorderCacheKey>>,
+}
+
+impl iced::widget::canvas::Program<Message> for PillBorderCanvas {
+    type State = PillBorderCanvasState;
+
+    fn draw(
+        &self,
+        state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: iced::Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<iced::widget::canvas::Geometry> {
+        use iced::widget::canvas::{LineCap, LineDash, LineJoin, Path, Stroke};
+        use iced::{Point, Size};
+
+        if self.width <= 0.0 {
+            return Vec::new();
+        }
+        let key = PillBorderCacheKey::from_canvas(self);
+        if state.last_key.get() != Some(key) {
+            state.cache.clear();
+            state.last_key.set(Some(key));
+        }
+        let geometry = state.cache.draw(renderer, bounds.size(), |frame| {
+            let (stroke_width, offsets, offset_len) = if self.style == BorderStyle::Double {
+                let stroke = (self.width / 3.0).max(0.5);
+                (stroke, [stroke / 2.0, self.width - stroke / 2.0], 2)
+            } else {
+                (self.width, [self.width / 2.0, 0.0], 1)
+            };
+            let dash = match self.style {
+                BorderStyle::Dashed => [stroke_width * 3.0, stroke_width * 2.0],
+                BorderStyle::Dotted => [stroke_width * 0.01, stroke_width * 2.0],
+                _ => [0.0, 0.0],
+            };
+            let dash_slice = match self.style {
+                BorderStyle::Dashed | BorderStyle::Dotted => &dash[..],
+                _ => &[],
+            };
+            for &inset in &offsets[..offset_len] {
+                let size = Size::new(
+                    (bounds.width - inset * 2.0).max(0.0),
+                    (bounds.height - inset * 2.0).max(0.0),
+                );
+                if size.width <= 0.0 || size.height <= 0.0 {
+                    continue;
+                }
+                let path = Path::rounded_rectangle(
+                    Point::new(inset, inset),
+                    size,
+                    (self.radius - inset).max(0.0).into(),
+                );
+                let stroke = Stroke {
+                    line_dash: LineDash {
+                        segments: dash_slice,
+                        offset: 0,
+                    },
+                    line_cap: if self.style == BorderStyle::Dotted {
+                        LineCap::Round
+                    } else {
+                        LineCap::Butt
+                    },
+                    line_join: LineJoin::Round,
+                    ..Stroke::default()
+                        .with_color(self.color)
+                        .with_width(stroke_width)
+                };
+                frame.stroke(&path, stroke);
+            }
+        });
+        vec![geometry]
+    }
 }

@@ -181,25 +181,29 @@ The debug setting is checked once at startup. Unset it for normal use.
 - Config fields and validation: `src/config/schema.rs` and `src/config/validation.rs`
 - Default config example: `config/default.toml`
 - Config load/save and backup behavior: `src/config/loader.rs`
-- Application state and message handling: `src/app.rs`
-- Layer-shell setup, icon discovery, and top-level helpers: `src/main.rs`
+- Application state and message handling: `src/app/` (`mod.rs`, `dock.rs`, `popup.rs`, `visibility.rs`, `state.rs`, `pointer.rs`, `subscriptions.rs`)
+- Startup entrypoint: `src/main.rs`
+- Desktop entry discovery and icon caches: `src/desktop.rs`
+- Layer-shell geometry, hit-testing, and input regions: `src/layout.rs`
 - Niri IPC connection and requests: `src/niri/client.rs`
 - Niri event parsing and state updates: `src/niri/events.rs`, `src/niri/parser.rs`, and `src/niri/state.rs`
-- UI pieces: `src/ui/dock.rs`, `src/ui/picker.rs`, `src/ui/popups.rs`, `src/ui/settings.rs`, and `src/ui/widgets.rs`
-- Shared app/window/workspace models: `src/domain/`
+- UI pieces: `src/ui/` (`dock.rs`, `picker.rs`, `popups.rs`, `settings.rs`, `color_picker.rs`, `pick_list.rs`, `theme.rs`, `widgets.rs`)
+- Shared window/workspace models: `src/domain/`
 
-When adding a config option, update the schema/defaults, validation, and `config/default.toml`. If it should be editable in the UI, also update the settings controls and their message/update handling. When changing Niri event support, follow the flow from wire parsing in `src/niri/parser.rs` through `src/niri/state.rs` to message handling in `src/app.rs`.
+When adding a config option, update the schema/defaults, validation, and `config/default.toml`. If it should be editable in the UI, also update the settings controls and their message/update handling. When changing Niri event support, follow the flow from wire parsing in `src/niri/parser.rs` through `src/niri/state.rs` to message handling in `src/app/dock.rs`.
 
 ## Project layout
 
 ```text
 src/
-  app.rs       application state, messages, update logic, subscriptions
+  app/         application state, message dispatcher, dock/popup/visibility handlers, pointer filter, subscriptions
   config/      config model, validation, load/save
-  domain/      application, window, workspace, and dock models
+  domain/      window and workspace models
   niri/        Niri IPC client, event parser, compositor state
-  ui/          dock, picker, popups, settings, shared widgets
-  main.rs      startup, layer-shell setup, icon helpers
+  ui/          dock, picker, popups, settings, color picker, pick list, theme styles, shared helpers
+  desktop.rs   desktop entry discovery and icon resolution/handle caches
+  layout.rs    layer-shell geometry, hit-testing, drag slots, input regions
+  main.rs      startup entrypoint
 config/        default TOML example
 assets/        built-in SVG icons
 vendor/        local iced_wgpu patch used by Cargo
