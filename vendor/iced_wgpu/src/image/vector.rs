@@ -35,9 +35,9 @@ impl Svg {
 #[derive(Debug, Default)]
 pub struct Cache {
     svgs: FxHashMap<u64, Svg>,
-    rasterized: FxHashMap<(u64, u32, u32, ColorFilter), atlas::Entry>,
+    rasterized: FxHashMap<(u64, u32, ColorFilter), atlas::Entry>,
     svg_hits: FxHashSet<u64>,
-    rasterized_hits: FxHashSet<(u64, u32, u32, ColorFilter)>,
+    rasterized_hits: FxHashSet<(u64, u32, ColorFilter)>,
     should_trim: bool,
     fontdb: Option<Arc<usvg::fontdb::Database>>,
 }
@@ -127,14 +127,22 @@ impl Cache {
             (scale * size.width).ceil() as u32,
             (scale * size.height).ceil() as u32,
         );
+        let max_dim = width.max(height);
+        if max_dim == 0 {
+            return None;
+        }
+        // Bucket SVG raster size to powers of two so GPU scale animations
+        // (such as dock hover) reuse one atlas entry instead of re-rasterizing
+        // every fractional pixel.
+        let bucket = if max_dim <= 512 {
+            max_dim.next_power_of_two()
+        } else {
+            max_dim
+        };
 
         let color = color.map(Color::into_rgba8);
-        let key = (id, width, height, color);
+        let key = (id, bucket, color);
 
-        // TODO: Optimize!
-        // We currently rerasterize the SVG when its size changes. This is slow
-        // as heck. A GPU rasterizer like `pathfinder` may perform better.
-        // It would be cool to be able to smooth resize the `svg` example.
         if self.rasterized.contains_key(&key) {
             let _ = self.svg_hits.insert(id);
             let _ = self.rasterized_hits.insert(key);
@@ -144,23 +152,18 @@ impl Cache {
 
         match self.load(handle) {
             Svg::Loaded(tree) => {
-                if width == 0 || height == 0 {
-                    return None;
-                }
-
-                // TODO: Optimize!
-                // We currently rerasterize the SVG when its size changes. This is slow
-                // as heck. A GPU rasterizer like `pathfinder` may perform better.
-                // It would be cool to be able to smooth resize the `svg` example.
-                let mut img = tiny_skia::Pixmap::new(width, height)?;
-
                 let tree_size = tree.size().to_int_size();
-
-                let target_size = if width > height {
-                    tree_size.scale_to_width(width)
+                let target_size = if tree_size.width() >= tree_size.height() {
+                    tree_size.scale_to_width(bucket)
                 } else {
-                    tree_size.scale_to_height(height)
+                    tree_size.scale_to_height(bucket)
                 };
+                let (raster_width, raster_height) = target_size
+                    .map(|size| (size.width().max(1), size.height().max(1)))
+                    .unwrap_or((width.max(1), height.max(1)));
+
+                let mut img =
+                    tiny_skia::Pixmap::new(raster_width, raster_height)?;
 
                 let transform = if let Some(target_size) = target_size {
                     let tree_size = tree_size.to_size();
@@ -199,10 +202,16 @@ impl Cache {
                     });
                 }
 
-                let allocation = atlas
-                    .upload(device, encoder, belt, width, height, &rgba)?;
+                let allocation = atlas.upload(
+                    device,
+                    encoder,
+                    belt,
+                    raster_width,
+                    raster_height,
+                    &rgba,
+                )?;
 
-                log::debug!("allocating {id} {width}x{height}");
+                log::debug!("allocating {id} {raster_width}x{raster_height}");
 
                 let _ = self.svg_hits.insert(id);
                 let _ = self.rasterized_hits.insert(key);

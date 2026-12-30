@@ -340,15 +340,25 @@ impl State {
                             _ => {}
                         }
 
+                        let entry_size = atlas_entry.size();
+                        let draw_size = bounds.size();
+                        let exact = entry_size.width
+                            == (draw_size.width * scale).ceil() as u32
+                            && entry_size.height
+                                == (draw_size.height * scale).ceil() as u32;
                         add_instances(
                             *bounds,
                             *clip_bounds,
                             border::radius(0),
                             f32::from(svg.rotation),
                             svg.opacity,
-                            true,
+                            exact,
                             atlas_entry,
-                            &mut self.nearest_instances,
+                            if exact {
+                                &mut self.nearest_instances
+                            } else {
+                                &mut self.linear_instances
+                            },
                         );
                     }
                 }
