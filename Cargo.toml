@@ -9,7 +9,7 @@ license = "MIT"
 iced_wgpu = { path = "vendor/iced_wgpu" }
 
 [dependencies]
-iced = { version = "0.14", default-features = false, features = ["advanced", "canvas", "crisp", "image", "svg", "tiny-skia", "tokio", "wayland", "web-colors", "wgpu"] }
+iced = { version = "0.14", default-features = false, features = ["advanced", "canvas", "crisp", "image", "svg", "tokio", "wayland", "web-colors", "wgpu"] }
 iced_runtime = "0.14"
 iced_exwlshell = { version = "0.21.4", default-features = false, features = ["linux-theme-detection", "macros"] }
 exwlshellev = "0.21.4"
@@ -19,3 +19,7 @@ serde_json = "1.0"
 toml = "0.8.23"
 tokio = { version = "1", features = ["time"] }
 freedesktop-icons = "0.3.1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
