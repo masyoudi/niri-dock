@@ -49,7 +49,6 @@ fn gradient_vs_main(input: GradientVertexInput) -> GradientVertexOutput {
         min(input.border_radius.z, min_border_radius),
         min(input.border_radius.w, min_border_radius)
     );
-    border_radius = round(border_radius * globals.scale) / globals.scale;
 
     var transform: mat4x4<f32> = mat4x4<f32>(
         vec4<f32>(scale.x + scale_snap.x + 1.0, 0.0, 0.0, 0.0),
@@ -174,7 +173,7 @@ fn gradient_fs_main(input: GradientVertexOutput) -> @location(0) vec4<f32> {
     ) / 2.0;
 
     if (input.border_width > 0.0) {
-        let pixel_width = max(fwidth(dist) * 1.5, 0.0001);
+        let pixel_width = max(fwidth(dist) * 2.5, 0.0001);
         mixed_color = mix(
             mixed_color,
             input.border_color,

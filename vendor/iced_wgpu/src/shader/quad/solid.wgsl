@@ -41,7 +41,6 @@ fn solid_vs_main(input: SolidVertexInput) -> SolidVertexOutput {
     }
 
     let border_radius = min(input.border_radius, vec4(min(input.scale.x, input.scale.y) / 2.0));
-    let border_radius_physical = round(border_radius * globals.scale);
 
     var transform: mat4x4<f32> = mat4x4<f32>(
         vec4<f32>(scale.x + scale_snap.x + 1.0, 0.0, 0.0, 0.0),
@@ -55,10 +54,7 @@ fn solid_vs_main(input: SolidVertexInput) -> SolidVertexOutput {
     out.border_color = premultiply(input.border_color);
     out.pos = input.pos * globals.scale + pos_snap;
     out.scale = input.scale * globals.scale + scale_snap;
-    out.border_radius = min(
-        border_radius_physical,
-        vec4(min(input.scale.x, input.scale.y) * globals.scale / 2.0)
-    );
+    out.border_radius = border_radius * globals.scale;
     out.border_width = input.border_width * globals.scale;
     out.shadow_color = premultiply(input.shadow_color);
     out.shadow_offset = input.shadow_offset * globals.scale;
@@ -80,7 +76,7 @@ fn solid_fs_main(
     ) / 2.0;
 
     if (input.border_width > 0.0) {
-        let pixel_width = max(fwidth(dist) * 1.5, 0.0001);
+        let pixel_width = max(fwidth(dist) * 2.5, 0.0001);
         mixed_color = mix(
             input.color,
             input.border_color,

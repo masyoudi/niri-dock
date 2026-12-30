@@ -13,6 +13,6 @@ fn rounded_box_sdf(p: vec2<f32>, size: vec2<f32>, corners: vec4<f32>) -> f32 {
 }
 
 fn sdf_coverage(distance: f32) -> f32 {
-    let pixel_width = max(fwidth(distance) * 1.5, 0.0001);
+    let pixel_width = max(fwidth(distance) * 2.5, 0.0001);
     return 1.0 - smoothstep(-pixel_width * 0.5, pixel_width * 0.5, distance);
 }

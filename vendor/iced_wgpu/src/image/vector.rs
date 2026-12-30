@@ -131,11 +131,14 @@ impl Cache {
         if max_dim == 0 {
             return None;
         }
-        // Bucket SVG raster size to powers of two so GPU scale animations
+        // Bucket SVG raster size to a small quantum so GPU scale animations
         // (such as dock hover) reuse one atlas entry instead of re-rasterizing
-        // every fractional pixel.
+        // every fractional pixel. A tight bucket keeps the raster close to the
+        // draw size; power-of-two buckets oversample by up to 2x and alias when
+        // the atlas entry is minified with bilinear filtering.
+        const BUCKET_QUANTUM: u32 = 8;
         let bucket = if max_dim <= 512 {
-            max_dim.next_power_of_two()
+            max_dim.div_ceil(BUCKET_QUANTUM) * BUCKET_QUANTUM
         } else {
             max_dim
         };
