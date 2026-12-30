@@ -41,6 +41,8 @@ const POPUP_SURFACE_EXTRA_HEIGHT: u32 = 468;
 const COLOR_PICKER_SURFACE_EXTRA_HEIGHT: u32 = COLOR_PICKER_HEIGHT as u32 + 8;
 static ICON_RESOLUTION_CACHE: OnceLock<std::sync::Mutex<HashMap<String, Option<PathBuf>>>> =
     OnceLock::new();
+static ICON_HANDLE_CACHE: OnceLock<std::sync::Mutex<HashMap<PathBuf, app::CachedIconHandle>>> =
+    OnceLock::new();
 
 fn discover_applications() -> Vec<DesktopApp> {
     let mut by_id = BTreeMap::new();
@@ -168,10 +170,7 @@ fn toggle_context_menu(state: &mut PickerSpike, target: ContextTarget) -> Task<M
     Task::none()
 }
 
-fn matching_window_for_pin<'a>(
-    state: &'a PickerSpike,
-    desktop_file: &str,
-) -> Option<&'a domain::Window> {
+fn matching_window_index_for_pin(state: &PickerSpike, desktop_file: &str) -> Option<usize> {
     let pin = state
         .config
         .pinned
@@ -182,7 +181,7 @@ fn matching_window_for_pin<'a>(
         .iter()
         .find(|app| app.desktop_file == desktop_file);
     let mut first_match = None;
-    for window in &state.niri_state.windows {
+    for (index, window) in state.niri_state.windows.iter().enumerate() {
         let matches = window.app_id.as_deref().is_some_and(|id| {
             pin.map_or_else(
                 || app.is_some_and(|app| app.matches_app_id(id)),
@@ -193,14 +192,60 @@ fn matching_window_for_pin<'a>(
             continue;
         }
         if window.is_focused {
-            return Some(window);
+            return Some(index);
         }
-        first_match.get_or_insert(window);
+        first_match.get_or_insert(index);
     }
     first_match
 }
 
-pub(crate) fn unpinned_running_windows(state: &PickerSpike) -> Vec<&domain::Window> {
+fn rebuild_dock_derived(state: &mut PickerSpike) {
+    let mut apps_by_desktop_file = HashMap::with_capacity(state.applications.len());
+    let mut apps_by_id = HashMap::with_capacity(state.applications.len());
+    for (index, app) in state.applications.iter().enumerate() {
+        apps_by_desktop_file
+            .entry(app.desktop_file.clone())
+            .or_insert(index);
+        for app_id in &app.matching_app_ids {
+            apps_by_id.entry(app_id.to_lowercase()).or_insert(index);
+        }
+    }
+    let window_app_indices = state
+        .niri_state
+        .windows
+        .iter()
+        .map(|window| {
+            window
+                .app_id
+                .as_deref()
+                .and_then(|app_id| apps_by_id.get(&app_id.to_lowercase()).copied())
+        })
+        .collect();
+    let mut matching_window_indices =
+        HashMap::with_capacity(state.applications.len() + state.config.pinned.len());
+    for app in &state.applications {
+        matching_window_indices.insert(
+            app.desktop_file.clone(),
+            matching_window_index_for_pin(state, &app.desktop_file),
+        );
+    }
+    for pin in &state.config.pinned {
+        matching_window_indices.insert(
+            pin.desktop_file.clone(),
+            matching_window_index_for_pin(state, &pin.desktop_file),
+        );
+    }
+    let represented: HashSet<usize> = state
+        .config
+        .pinned
+        .iter()
+        .filter_map(|pin| {
+            matching_window_indices
+                .get(&pin.desktop_file)
+                .copied()
+                .flatten()
+        })
+        .collect();
     let active_workspace = state
         .niri_state
         .workspaces
@@ -214,28 +259,39 @@ pub(crate) fn unpinned_running_windows(state: &PickerSpike) -> Vec<&domain::Wind
                 .find(|workspace| workspace.is_active)
         })
         .map(|workspace| workspace.id);
-    let visible: Vec<_> = if state.config.behavior.workspace_mode == WorkspaceMode::AllWorkspaces {
-        state.niri_state.windows.iter().collect()
-    } else {
-        state
-            .niri_state
-            .windows
-            .iter()
-            .filter(|window| window.workspace_id == active_workspace)
-            .collect()
-    };
-    let represented: HashSet<u64> = state
-        .config
-        .pinned
+    let unpinned_window_indices = state
+        .niri_state
+        .windows
         .iter()
-        .filter_map(|pin| {
-            matching_window_for_pin(state, &pin.desktop_file).map(|window| window.id.0)
+        .enumerate()
+        .filter(|(index, window)| {
+            !represented.contains(index)
+                && (state.config.behavior.workspace_mode == WorkspaceMode::AllWorkspaces
+                    || window.workspace_id == active_workspace)
         })
+        .map(|(index, _)| index)
         .collect();
-    visible
-        .into_iter()
-        .filter(|window| !represented.contains(&window.id.0))
-        .collect()
+    state.dock_derived = app::DockDerivedState {
+        apps_by_desktop_file,
+        window_app_indices,
+        matching_window_indices,
+        unpinned_window_indices,
+    };
+}
+
+pub(crate) fn matching_window_for_pin<'a>(
+    state: &'a PickerSpike,
+    desktop_file: &str,
+) -> Option<&'a domain::Window> {
+    let index = (*state
+        .dock_derived
+        .matching_window_indices
+        .get(desktop_file)?)?;
+    state.niri_state.windows.get(index)
+}
+
+pub(crate) fn unpinned_running_window_indices(state: &PickerSpike) -> &[usize] {
+    &state.dock_derived.unpinned_window_indices
 }
 
 fn gtk_icon_theme_name() -> Option<String> {
@@ -269,24 +325,7 @@ fn load_gtk_icon_theme_name() -> Option<String> {
 }
 
 fn icon_element(path: &Path, size: f32, opacity: f32) -> Element<'static, Message> {
-    let path = path.to_path_buf();
-    let widget: Element<'static, Message> = if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
-    {
-        iced::widget::svg(iced::widget::svg::Handle::from_path(path))
-            .opacity(opacity)
-            .width(Length::Fixed(size))
-            .height(Length::Fixed(size))
-            .into()
-    } else {
-        image(image::Handle::from_path(path))
-            .opacity(opacity)
-            .width(Length::Fixed(size))
-            .height(Length::Fixed(size))
-            .into()
-    };
-    widget
+    icon_handle_element(cached_icon_handle(path), size, opacity)
 }
 
 pub(crate) fn icon_handle_element(
@@ -309,14 +348,25 @@ pub(crate) fn icon_handle_element(
 }
 
 pub(crate) fn cached_icon_handle(path: &Path) -> app::CachedIconHandle {
-    if path
+    let cache = ICON_HANDLE_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(cache) = cache.lock()
+        && let Some(handle) = cache.get(path)
+    {
+        return handle.clone();
+    }
+
+    let handle = if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
     {
         app::CachedIconHandle::Svg(iced::widget::svg::Handle::from_path(path))
     } else {
         app::CachedIconHandle::Image(image::Handle::from_path(path))
+    };
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(path.to_path_buf(), handle.clone());
     }
+    handle
 }
 
 fn edit_settings_draft(state: &mut PickerSpike, change: SettingsChange) {
@@ -390,6 +440,7 @@ fn apply_settings_draft(state: &mut PickerSpike) -> Task<Message> {
     state.opacity = f32::from(state.config.dock.opacity_percent);
     state.icon_size = f32::from(state.config.dock.icon_size);
     state.auto_hide = state.config.behavior.visibility == VisibilityMode::AutoHide;
+    rebuild_dock_derived(state);
     state.show_generation = state.show_generation.wrapping_add(1);
     state.hide_generation = state.hide_generation.wrapping_add(1);
     let (inside_dock, inside_trigger) = pointer_over_dock_area(state);
@@ -530,7 +581,7 @@ fn start_visibility_transition(state: &mut PickerSpike, target: f32) {
 fn dock_input_width(state: &PickerSpike) -> u16 {
     // Keep this in step with the fixed-size widgets built in `view`: the scroll
     // viewport is the smaller of the natural row width and configured max width.
-    let running = unpinned_running_windows(state).len();
+    let running = unpinned_running_window_indices(state).len();
     let row_width = dock_items_width(
         state.config.dock.icon_size,
         state.config.dock.padding,

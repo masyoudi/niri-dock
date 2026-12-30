@@ -20,6 +20,14 @@ pub(super) enum CachedIconHandle {
     Svg(iced::widget::svg::Handle),
 }
 
+#[derive(Debug, Default)]
+pub(super) struct DockDerivedState {
+    pub(super) apps_by_desktop_file: HashMap<String, usize>,
+    pub(super) window_app_indices: Vec<Option<usize>>,
+    pub(super) matching_window_indices: HashMap<String, Option<usize>>,
+    pub(super) unpinned_window_indices: Vec<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ContextTarget {
     Pin(String),
@@ -211,6 +219,7 @@ pub(super) struct PickerSpike {
     pub(super) drag_source: Option<DragSource>,
     pub(super) drag_start: Option<(f32, f32)>,
     pub(super) drag_target: Option<usize>,
+    pub(super) dock_derived: DockDerivedState,
 }
 
 impl Default for PickerSpike {
@@ -233,7 +242,7 @@ impl Default for PickerSpike {
         let filtered_application_indices = (0..applications.len()).collect();
         let visibility_animation =
             visibility_animation(dock_visible, config.behavior.animation_duration_ms);
-        Self {
+        let mut state = Self {
             applications,
             filtered_application_indices,
             settings_draft: config.clone(),
@@ -281,7 +290,10 @@ impl Default for PickerSpike {
             drag_source: None,
             drag_start: None,
             drag_target: None,
-        }
+            dock_derived: DockDerivedState::default(),
+        };
+        rebuild_dock_derived(&mut state);
+        state
     }
 }
 
@@ -698,6 +710,7 @@ fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
                     }
                     DragSource::Running { .. } => {}
                 }
+                rebuild_dock_derived(state);
             }
             if state.auto_hide
                 && !state.pointer_inside_dock
@@ -730,6 +743,7 @@ fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
             if let Err(error) = config::save_user_config(&state.config) {
                 eprintln!("could not save config: {error}");
             }
+            rebuild_dock_derived(state);
             state.context_target = None;
             state.context_anchor = None;
             if close_context_menu {
@@ -1230,6 +1244,7 @@ fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
                 }
             }
             state.niri_state = update.state;
+            rebuild_dock_derived(state);
             if overview_changed && let Some(id) = state.surface_id {
                 return Task::done(input_region_message(
                     id,

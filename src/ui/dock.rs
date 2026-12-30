@@ -5,6 +5,17 @@ use super::widgets::*;
 use crate::*;
 use iced::Radians;
 use iced::widget::{button, column, container, row, scrollable, stack, text};
+use std::sync::OnceLock;
+
+static APPS_GRID_ICON: OnceLock<iced::widget::svg::Handle> = OnceLock::new();
+
+fn apps_grid_icon() -> iced::widget::svg::Handle {
+    APPS_GRID_ICON
+        .get_or_init(|| {
+            iced::widget::svg::Handle::from_memory(include_bytes!("../../assets/apps-grid.svg"))
+        })
+        .clone()
+}
 
 fn dock_scrollbar_style(theme: &iced::Theme, status: scrollable::Status) -> scrollable::Style {
     use scrollable::{Rail, Scroller};
@@ -67,12 +78,10 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
     }
     let apps_icon_size = (icon_size * 2.0 / 3.0).max(16.0);
     let apps_hover_scale = hover_scale(state, "apps-grid");
-    let apps_icon = iced::widget::svg(iced::widget::svg::Handle::from_memory(include_bytes!(
-        "../../assets/apps-grid.svg"
-    )))
-    .opacity(visual_alpha)
-    .width(Length::Fixed(apps_icon_size * apps_hover_scale))
-    .height(Length::Fixed(apps_icon_size * apps_hover_scale));
+    let apps_icon = iced::widget::svg(apps_grid_icon())
+        .opacity(visual_alpha)
+        .width(Length::Fixed(apps_icon_size * apps_hover_scale))
+        .height(Length::Fixed(apps_icon_size * apps_hover_scale));
     let apps_icon_box = container(apps_icon)
         .width(Length::Fixed(icon_size))
         .height(Length::Fixed(icon_size))
@@ -93,17 +102,6 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
     )
     .on_enter(Message::DockItemHovered("apps-grid".to_owned()))
     .on_exit(Message::DockItemHoverLeft);
-    let windows = crate::unpinned_running_windows(state);
-    let mut apps_by_desktop_file = HashMap::with_capacity(state.applications.len());
-    let mut apps_by_id = HashMap::with_capacity(state.applications.len());
-    for app in &state.applications {
-        apps_by_desktop_file
-            .entry(app.desktop_file.as_str())
-            .or_insert(app);
-        for app_id in &app.matching_app_ids {
-            apps_by_id.entry(app_id.to_lowercase()).or_insert(app);
-        }
-    }
     let spacing = f32::from(state.config.dock.spacing);
     let button_padding = f32::from(state.config.dock.padding);
     let insertion_preview = || {
@@ -121,9 +119,11 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
     };
     let mut pinned = state.config.pinned.iter().enumerate().fold(row![apps_button].spacing(spacing), |bar, (index, pin)| {
         let bar = if state.drag_target == Some(index) { bar.push(insertion_preview()) } else { bar };
-        let app = apps_by_desktop_file
+        let app = state
+            .dock_derived
+            .apps_by_desktop_file
             .get(pin.desktop_file.as_str())
-            .copied();
+            .and_then(|&app_index| state.applications.get(app_index));
         let name = app.map(|app| app.name.as_str()).unwrap_or(&pin.desktop_file);
         let icon_path = app.and_then(app_icon_path)
             .or_else(|| resolve_icon("application-x-executable"));
@@ -169,12 +169,22 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
     if state.drag_target == Some(state.config.pinned.len()) {
         pinned = pinned.push(insertion_preview());
     }
-    let has_running_windows = !windows.is_empty();
-    let running = windows.into_iter().fold(row![].spacing(spacing), |bar, window| {
-        let app = window
-            .app_id
-            .as_deref()
-            .and_then(|app_id| apps_by_id.get(&app_id.to_lowercase()).copied());
+    let has_running_windows = !state.dock_derived.unpinned_window_indices.is_empty();
+    let running = state
+        .dock_derived
+        .unpinned_window_indices
+        .iter()
+        .fold(row![].spacing(spacing), |bar, &window_index| {
+            let Some(window) = state.niri_state.windows.get(window_index) else {
+                return bar;
+            };
+            let app = state
+                .dock_derived
+                .window_app_indices
+                .get(window_index)
+                .copied()
+                .flatten()
+                .and_then(|app_index| state.applications.get(app_index));
         let name = app.map(|app| app.name.as_str()).or(window.app_id.as_deref()).unwrap_or("App");
         let icon_path = app.and_then(app_icon_path)
             .or_else(|| window.app_id.as_deref().and_then(resolve_icon))

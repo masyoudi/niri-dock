@@ -174,10 +174,16 @@ pub(crate) fn context_item_anchor(state: &PickerSpike, target: &ContextTarget) -
                     - state.dock_scroll_offset
             }),
         ContextTarget::Window { id, .. } => {
-            let running = crate::unpinned_running_windows(state);
+            let running = crate::unpinned_running_window_indices(state);
             running
                 .iter()
-                .position(|window| window.id.0 == *id)
+                .position(|&window_index| {
+                    state
+                        .niri_state
+                        .windows
+                        .get(window_index)
+                        .is_some_and(|window| window.id.0 == *id)
+                })
                 .map(|index| {
                     let running_left = dock_left
                         + 14.0
