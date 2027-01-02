@@ -245,8 +245,17 @@ pub(super) fn hide_after_delay(
 }
 
 pub(super) fn animation_tick(state: &mut PickerSpike, now: Instant) -> Task<Message> {
+    use crate::layout::dock_geometry_task;
+
     let mut task = Task::none();
+    let old_progress = state.visibility_progress;
     state.visibility_progress = state.visibility_animation.interpolate(0.0, 1.0, now);
+    if state.visibility_progress != old_progress
+        && state.auto_hide
+        && let Some(id) = state.surface_id
+    {
+        task = dock_geometry_task(state, id);
+    }
     if !state.visibility_animation.is_animating(now)
         && !state.visibility_animation.value()
         && state.dock_visible
