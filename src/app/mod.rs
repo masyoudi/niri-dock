@@ -14,15 +14,20 @@ use self::state::{
     apply_settings_draft, edit_settings_draft, rebuild_dock_derived, visibility_animation,
 };
 use crate::config::{Config, Position, VisibilityMode};
+use crate::ipc::DockCommand;
 use crate::ui::config_color;
 use crate::*;
+use iced::time::Instant;
 use iced::widget::{image, operation, scrollable};
 use iced_exwlshell::to_exwlshell_message;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
-#[derive(Debug, Clone)]
+pub(super) const LAUNCH_GUARD: Duration = Duration::from_secs(6);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct DesktopApp {
     pub(super) name: String,
     pub(super) display_name: String,
@@ -191,15 +196,24 @@ impl std::fmt::Display for SettingsChoiceOption {
     }
 }
 
+pub(super) fn normalize_app_id(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| !matches!(character, '_' | '-' | '/') && !character.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 impl DesktopApp {
     pub(super) fn matches_query(&self, query: &str) -> bool {
         self.search_name.contains(query) || self.search_desktop_file.contains(query)
     }
 
     pub(super) fn matches_app_id(&self, app_id: &str) -> bool {
-        self.matching_app_ids
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(app_id))
+        let normalized = normalize_app_id(app_id);
+        self.matching_app_ids.iter().any(|known| {
+            known.eq_ignore_ascii_case(app_id) || normalize_app_id(known) == normalized
+        })
     }
 }
 
@@ -224,6 +238,8 @@ pub(super) struct PickerSpike {
     pub(super) dock_background_end_color: Color,
     pub(super) dock_border_color: Color,
     pub(super) auto_hide: bool,
+    pub(super) forced_visible: bool,
+    pub(super) forced_hidden: bool,
     pub(super) picker_open: bool,
     pub(super) dock_visible: bool,
     pub(super) pointer_inside_trigger: bool,
@@ -255,6 +271,8 @@ pub(super) struct PickerSpike {
     pub(super) drag_source: Option<DragSource>,
     pub(super) drag_start: Option<(f32, f32)>,
     pub(super) drag_target: Option<usize>,
+    pub(super) launch_started: HashMap<String, Instant>,
+    pub(super) pending_config_reload: Option<Config>,
     pub(super) dock_derived: DockDerivedState,
     pointer_filter: SharedPointerFilter,
 }
@@ -296,6 +314,8 @@ impl PickerSpike {
             dock_background_end_color,
             dock_border_color,
             auto_hide,
+            forced_visible: false,
+            forced_hidden: false,
             picker_open: false,
             dock_visible,
             pointer_inside_trigger: false,
@@ -327,12 +347,36 @@ impl PickerSpike {
             drag_source: None,
             drag_start: None,
             drag_target: None,
+            launch_started: HashMap::new(),
+            pending_config_reload: None,
             dock_derived: DockDerivedState::default(),
             pointer_filter,
         };
         rebuild_dock_derived(&mut state);
         sync_pointer_filter(&state);
         state
+    }
+
+    pub(crate) fn set_initial_forced_visible(&mut self) {
+        self.forced_visible = true;
+        self.dock_visible = true;
+        self.visibility_progress = 1.0;
+        self.visibility_animation =
+            visibility_animation(true, self.config.behavior.animation_duration_ms);
+    }
+
+    pub(super) fn has_active_launch(&self, now: Instant) -> bool {
+        self.launch_started
+            .values()
+            .any(|started| now.saturating_duration_since(*started) < LAUNCH_GUARD)
+    }
+
+    pub(crate) fn is_launching(&self, desktop_file: &str) -> bool {
+        self.launch_started
+            .get(desktop_file)
+            .is_some_and(|started| {
+                Instant::now().saturating_duration_since(*started) < LAUNCH_GUARD
+            })
     }
 }
 
@@ -416,6 +460,9 @@ pub(super) enum Message {
     WindowClosed(iced::window::Id),
     IpcActionFinished(Result<(), String>),
     NiriUpdate(niri::IpcUpdate),
+    DockCommand(DockCommand),
+    LaunchGuardTick,
+    ConfigFileChanged(Result<Config, String>),
     DockScrollChanged(f32),
     DockScrollTo(f32),
     PickerScrollChanged {
@@ -446,6 +493,9 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
     let previous_popup_blocks = popup_blocks_input(state);
 
     let mut task = update_message(state, message);
+    if !state.settings_open {
+        task = Task::batch([task, state::apply_pending_config_reload(state)]);
+    }
 
     let dock_height = dock_surface_height(state);
     let position = state.config.dock.position;
@@ -560,6 +610,11 @@ fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
         }
         Message::IpcActionFinished(Ok(())) => {}
         Message::NiriUpdate(update) => return dock::handle_niri_update(state, update),
+        Message::DockCommand(command) => return visibility::dock_command(state, command),
+        Message::LaunchGuardTick => dock::launch_guard_tick(state),
+        Message::ConfigFileChanged(result) => {
+            return state::config_file_changed(state, result);
+        }
         Message::DockScrollChanged(offset) => state.dock_scroll_offset = offset,
         Message::DockScrollTo(offset) => {
             let vertical = crate::layout::dock_is_vertical(state.config.dock.position);
@@ -641,4 +696,41 @@ fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
         _ => {}
     }
     Task::none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app_with_aliases() -> DesktopApp {
+        DesktopApp {
+            name: "Visual Studio Code".to_owned(),
+            display_name: "Visual Studio Code".to_owned(),
+            search_name: "visual studio code".to_owned(),
+            desktop_file: "visual-studio-code.desktop".to_owned(),
+            search_desktop_file: "visual-studio-code.desktop".to_owned(),
+            icon_path: None,
+            matching_app_ids: vec![
+                "visual-studio-code.desktop".to_owned(),
+                "code".to_owned(),
+                "com.visualstudio.code".to_owned(),
+                "Visual Studio Code".to_owned(),
+            ],
+        }
+    }
+
+    #[test]
+    fn matches_aliases_and_normalized_names() {
+        let app = app_with_aliases();
+        assert!(app.matches_app_id("code"));
+        assert!(app.matches_app_id("com.visualstudio.code"));
+        assert!(app.matches_app_id("visual-studio-code"));
+        assert!(app.matches_app_id("Visual_Studio Code"));
+    }
+
+    #[test]
+    fn normalize_app_id_removes_separators() {
+        assert_eq!(normalize_app_id("Visual_Studio Code"), "visualstudiocode");
+        assert_eq!(normalize_app_id("visual-studio-code"), "visualstudiocode");
+    }
 }

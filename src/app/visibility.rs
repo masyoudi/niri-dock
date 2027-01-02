@@ -1,8 +1,10 @@
 use super::state::start_visibility_transition;
 use super::{Message, PickerSpike};
+use crate::ipc::DockCommand;
 use crate::layout::{
-    input_region_message, pin_drop_slot, pointer_is_in_trigger, pointer_is_over_pill,
-    popup_input_region_message, popup_point_to_dock, popup_x_shift, popup_y_shift,
+    dock_geometry_task, input_region_message, pin_drop_slot, pointer_is_in_trigger,
+    pointer_is_over_pill, popup_input_region_message, popup_point_to_dock, popup_x_shift,
+    popup_y_shift,
 };
 use crate::ui::{color_picker_rect, context_popup_rect, picker_popup_rect};
 use crate::{COLOR_PICKER_HEIGHT, COLOR_PICKER_WIDTH};
@@ -60,7 +62,10 @@ pub(super) fn pointer_entered(state: &mut PickerSpike, id: iced::window::Id) -> 
         state.pointer_inside_dock = true;
         return Task::done(input_region_message(id, state, true));
     }
-    if !state.auto_hide {
+    if !state.dock_visible && !state.auto_hide {
+        return Task::none();
+    }
+    if !state.auto_hide || state.forced_visible {
         state.pointer_inside_dock = true;
         return Task::done(input_region_message(id, state, true));
     }
@@ -98,7 +103,7 @@ pub(super) fn pointer_left(state: &mut PickerSpike, id: iced::window::Id) -> Tas
     if state.popup_surface_id == Some(id) || state.surface_id != Some(id) {
         return Task::none();
     }
-    if !state.auto_hide || state.niri_state.overview_open {
+    if !state.auto_hide || state.forced_visible || state.niri_state.overview_open {
         return Task::none();
     }
     if !state.dock_visible {
@@ -134,6 +139,9 @@ pub(super) fn pointer_moved(
     state.pointer_position = Some((x, y));
     if state.drag_source.is_some() {
         state.drag_target = pin_drop_slot(state, x, y);
+    }
+    if state.forced_visible {
+        return Task::none();
     }
     if state.auto_hide && !state.dock_visible && !state.niri_state.overview_open {
         let in_trigger = pointer_is_in_trigger(state, x, y);
@@ -215,6 +223,7 @@ pub(super) fn hide_after_delay(
     id: iced::window::Id,
 ) -> Task<Message> {
     if state.auto_hide
+        && !state.forced_visible
         && !state.picker_open
         && !state.settings_open
         && !state.pointer_inside_dock
@@ -241,6 +250,7 @@ pub(super) fn animation_tick(state: &mut PickerSpike, now: Instant) -> Task<Mess
     if !state.visibility_animation.is_animating(now)
         && !state.visibility_animation.value()
         && state.dock_visible
+        && !state.forced_visible
         && !state.niri_state.overview_open
     {
         state.dock_visible = false;
@@ -380,6 +390,9 @@ pub(super) fn surface_measured(state: &mut PickerSpike, width: u32, height: u32)
 }
 
 pub(super) fn schedule_hide(state: &mut PickerSpike, id: iced::window::Id) -> Task<Message> {
+    if state.forced_visible {
+        return Task::none();
+    }
     state.hide_generation = state.hide_generation.wrapping_add(1);
     let generation = state.hide_generation;
     let delay = u64::from(state.config.behavior.hide_delay_ms);
@@ -390,6 +403,50 @@ pub(super) fn schedule_hide(state: &mut PickerSpike, id: iced::window::Id) -> Ta
         },
         |(generation, id)| Message::HideAfterDelay { generation, id },
     )
+}
+
+pub(super) fn dock_command(state: &mut PickerSpike, command: DockCommand) -> Task<Message> {
+    match command {
+        DockCommand::Show => set_forced_visibility(state, true),
+        DockCommand::Hide => set_forced_visibility(state, false),
+        DockCommand::Toggle => set_forced_visibility(state, !state.dock_visible),
+    }
+}
+
+fn set_forced_visibility(state: &mut PickerSpike, visible: bool) -> Task<Message> {
+    if visible {
+        state.forced_visible = true;
+        state.forced_hidden = false;
+        state.dock_visible = true;
+        state.hide_generation = state.hide_generation.wrapping_add(1);
+        start_visibility_transition(state, 1.0);
+        return state
+            .surface_id
+            .map_or_else(Task::none, |id| dock_geometry_task(state, id));
+    }
+
+    state.forced_visible = false;
+    state.picker_open = false;
+    state.settings_open = false;
+    state.context_target = None;
+    state.context_anchor = None;
+    state.color_picker = None;
+    state.pointer_inside_dock = false;
+    state.pointer_inside_trigger = false;
+    state.hide_generation = state.hide_generation.wrapping_add(1);
+    state.show_generation = state.show_generation.wrapping_add(1);
+    if state.auto_hide {
+        start_visibility_transition(state, 0.0);
+        if !state.visibility_animation.is_animating(Instant::now()) {
+            state.dock_visible = false;
+        }
+    } else {
+        state.forced_hidden = true;
+        state.dock_visible = false;
+    }
+    state
+        .surface_id
+        .map_or_else(Task::none, |id| dock_geometry_task(state, id))
 }
 
 #[cfg(test)]
@@ -442,5 +499,52 @@ mod tests {
             let _ = show_after_delay(&mut state, generation, id);
             assert!(state.dock_visible, "{position:?} dock visible after show");
         }
+    }
+
+    #[test]
+    fn show_command_forces_visible_until_hide_command() {
+        let mut state = PickerSpike::new(Config::default(), None, new_pointer_filter());
+        state.auto_hide = true;
+        state.dock_visible = false;
+        state.config.behavior.animation_duration_ms = 0;
+
+        let _ = dock_command(&mut state, DockCommand::Show);
+        assert!(state.forced_visible);
+        assert!(state.dock_visible);
+
+        let _ = dock_command(&mut state, DockCommand::Hide);
+        assert!(!state.forced_visible);
+        assert!(!state.dock_visible);
+    }
+
+    #[test]
+    fn hide_command_hides_always_visible_dock_until_show() {
+        let mut state = PickerSpike::new(Config::default(), None, new_pointer_filter());
+        state.auto_hide = false;
+        state.dock_visible = true;
+
+        let _ = dock_command(&mut state, DockCommand::Hide);
+        assert!(state.forced_hidden);
+        assert!(!state.dock_visible);
+
+        let _ = dock_command(&mut state, DockCommand::Show);
+        assert!(!state.forced_hidden);
+        assert!(state.forced_visible);
+        assert!(state.dock_visible);
+    }
+
+    #[test]
+    fn hide_command_closes_open_popups() {
+        let mut state = PickerSpike::new(Config::default(), None, new_pointer_filter());
+        state.picker_open = true;
+        state.settings_open = true;
+        state.context_target = Some(crate::app::ContextTarget::Pin("firefox.desktop".to_owned()));
+        state.config.behavior.animation_duration_ms = 0;
+
+        let _ = dock_command(&mut state, DockCommand::Hide);
+
+        assert!(!state.picker_open);
+        assert!(!state.settings_open);
+        assert!(state.context_target.is_none());
     }
 }

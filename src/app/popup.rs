@@ -18,6 +18,14 @@ use iced::Task;
 use iced::widget::{operation, scrollable};
 
 pub(super) fn applications_loaded(state: &mut PickerSpike, applications: Vec<DesktopApp>) {
+    if state.applications_loaded && state.applications == applications {
+        return;
+    }
+    let selected_desktop_file = state
+        .filtered_application_indices
+        .get(state.selected)
+        .and_then(|&index| state.applications.get(index))
+        .map(|app| app.desktop_file.clone());
     state.applications = applications;
     state.applications_loaded = true;
     if state.query.is_empty() {
@@ -31,9 +39,18 @@ pub(super) fn applications_loaded(state: &mut PickerSpike, applications: Vec<Des
             .filter_map(|(index, app)| app.matches_query(&query).then_some(index))
             .collect();
     }
-    if state.selected >= state.filtered_application_indices.len() {
-        state.selected = 0;
-    }
+    let selected = selected_desktop_file.and_then(|desktop_file| {
+        state
+            .filtered_application_indices
+            .iter()
+            .position(|&index| state.applications[index].desktop_file == desktop_file)
+    });
+    state.selected = selected.unwrap_or_else(|| {
+        state
+            .selected
+            .min(state.filtered_application_indices.len().saturating_sub(1))
+    });
+    state.hovered_application = None;
     rebuild_app_indices(state);
     rebuild_dock_derived(state);
 }
@@ -130,6 +147,7 @@ pub(super) fn toggle_picker(state: &mut PickerSpike) -> Task<Message> {
     state.pointer_inside_trigger = inside_trigger;
     if !state.picker_open
         && state.auto_hide
+        && !state.forced_visible
         && !state.pointer_inside_dock
         && !state.pointer_inside_trigger
         && let Some(id) = state.surface_id
@@ -157,7 +175,10 @@ pub(super) fn close_picker(state: &mut PickerSpike) -> Task<Message> {
         state.pointer_inside_trigger = inside_trigger;
         if let Some(id) = state.surface_id {
             let geometry = Task::done(input_region_message(id, state, state.dock_visible));
-            return if state.auto_hide && !state.pointer_inside_dock && !state.pointer_inside_trigger
+            return if state.auto_hide
+                && !state.forced_visible
+                && !state.pointer_inside_dock
+                && !state.pointer_inside_trigger
             {
                 Task::batch([geometry, schedule_hide(state, id)])
             } else {
@@ -364,5 +385,83 @@ pub(super) fn adjust_slider(state: &mut PickerSpike, direction: i32) {
     if let Some(SettingsFocusTarget::Slider(target)) = state.settings_focus {
         let change = adjust_settings_slider(&state.settings_draft, target, direction);
         super::state::edit_settings_draft(state, change);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::new_pointer_filter;
+    use crate::config::Config;
+
+    fn app(desktop_file: &str, name: &str) -> DesktopApp {
+        DesktopApp {
+            name: name.to_owned(),
+            display_name: name.to_owned(),
+            search_name: name.to_lowercase(),
+            desktop_file: desktop_file.to_owned(),
+            search_desktop_file: desktop_file.to_lowercase(),
+            icon_path: None,
+            matching_app_ids: vec![
+                desktop_file.to_owned(),
+                desktop_file
+                    .strip_suffix(".desktop")
+                    .unwrap_or(desktop_file)
+                    .to_owned(),
+            ],
+        }
+    }
+
+    #[test]
+    fn catalog_refresh_preserves_selected_application() {
+        let mut state = PickerSpike::new(Config::default(), None, new_pointer_filter());
+        applications_loaded(
+            &mut state,
+            vec![app("beta.desktop", "Beta"), app("gamma.desktop", "Gamma")],
+        );
+        state.selected = 1;
+
+        applications_loaded(
+            &mut state,
+            vec![
+                app("alpha.desktop", "Alpha"),
+                app("beta.desktop", "Beta"),
+                app("gamma.desktop", "Gamma"),
+            ],
+        );
+
+        let selected = state
+            .filtered_application_indices
+            .get(state.selected)
+            .map(|&index| state.applications[index].desktop_file.as_str());
+        assert_eq!(selected, Some("gamma.desktop"));
+    }
+
+    #[test]
+    fn catalog_refresh_applies_active_query_and_updates_aliases() {
+        let mut state = PickerSpike::new(Config::default(), None, new_pointer_filter());
+        state.query = "alpha".to_owned();
+
+        applications_loaded(
+            &mut state,
+            vec![app("alpha.desktop", "Alpha"), app("beta.desktop", "Beta")],
+        );
+
+        assert_eq!(state.filtered_application_indices, vec![0]);
+        assert_eq!(state.selected, 0);
+        assert!(state.dock_derived.apps_by_id.contains_key("alpha"));
+        assert!(state.dock_derived.apps_by_id.contains_key("alpha.desktop"));
+    }
+
+    #[test]
+    fn identical_catalog_refresh_keeps_existing_state() {
+        let mut state = PickerSpike::new(Config::default(), None, new_pointer_filter());
+        let applications = vec![app("alpha.desktop", "Alpha")];
+        applications_loaded(&mut state, applications.clone());
+        state.hovered_application = Some(0);
+
+        applications_loaded(&mut state, applications);
+
+        assert_eq!(state.hovered_application, Some(0));
     }
 }

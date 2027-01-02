@@ -2,9 +2,9 @@
 
 ![niri-dock screenshot](docs/screenshots/niri-dock.png)
 
-A dock and application picker for the Niri Wayland compositor, built with Rust and Iced. The dock shows pinned applications and running windows, can filter windows by workspace, and includes auto-hide, context menus, and an in-app settings panel.
+A dock and application picker for the Niri Wayland compositor, built with Rust and Iced. The dock shows pinned applications and running windows, can filter windows by workspace, and includes auto-hide, context menus, an in-app settings panel, live config reload, live application catalog refresh, and single-instance CLI control.
 
-This project is under active development. Placement and interaction behavior may change, and the dock currently supports a horizontal layout at the bottom edge only.
+This project is under active development. Placement and interaction behavior may change. The dock can be placed on the top, bottom, left, or right edge.
 
 ## Contents
 
@@ -53,14 +53,24 @@ Use `make install BINDIR=/some/other/bin` to install somewhere else. `make check
 
 You can then launch `niri-dock` from a terminal inside Niri or add it to your Niri startup commands using the path where you installed it. This repository does not currently provide a package or system service.
 
+Only one dock instance runs per session. A second launch without arguments exits when an instance is already running. Control the running dock from the command line:
+
+```sh
+niri-dock --toggle
+niri-dock --show
+niri-dock --hide
+```
+
+`--show` keeps the dock visible until `--hide` or `--toggle`; `--hide` hides it even when configured as always visible. If no instance is running, `--show` and `--toggle` start the dock visible. Commands use the Unix socket at `${XDG_RUNTIME_DIR:-/tmp}/niri-dock.sock`.
+
 The application prints the config path on startup. If the config is missing or invalid, it starts with built-in defaults and reports a status in Settings. Saving settings writes a valid config to the user config path.
 
 ## Using the dock
 
-- Move the pointer to the bottom edge to reveal the dock when auto-hide is enabled. The trigger thickness and show/hide delays are configurable.
-- Select the applications button to open the application picker. Search by application name, launch an app, or pin/unpin it from the picker row.
-- Select a pinned app to launch or focus it. Right-click a pinned app for **New window** and **Unpin** actions.
-- Select a running window to focus it. Right-click it to open its context menu; available actions include **New window** when the app can be identified and **Close window**.
+- Move the pointer to the configured dock edge to reveal the dock when auto-hide is enabled. The trigger thickness and show/hide delays are configurable.
+- Select the applications button to open the application picker. Search by application name, launch an app, or pin/unpin it from the picker row. The application catalog refreshes automatically when desktop entries are installed, updated, or removed. Desktop entries with `Hidden=true` or `NoDisplay=true` are excluded.
+- Select a pinned app to launch or focus it. Right-click a pinned app for **New window** and **Unpin** actions. Repeated launches within 6 seconds are ignored while the app is launching, and the icon shows launch feedback.
+- Select a running window to focus it. Middle-click it to close the window. Right-click it to open its context menu; available actions include **New window** when the app can be identified and **Close window**. Middle-clicking a pinned app with a running window closes that window.
 - Drag pinned items to change their order. The dock can scroll when its contents exceed the configured maximum width.
 - Open **Settings** from the picker to edit appearance, visibility, animation, workspace filtering, and monitor selection. Changes are staged until **Apply and save** is selected. **Reset defaults** resets the settings draft.
 - When the picker is open, Up/Down moves the selected application, Enter launches it, and Escape closes the picker. In Settings, Tab and Shift+Tab move focus; arrow keys adjust focused choices and sliders.
@@ -74,6 +84,8 @@ ${XDG_CONFIG_HOME:-$HOME/.config}/niri-dock/config.toml
 ```
 
 [`config/default.toml`](config/default.toml) is the checked-in example and starting reference. The application does not overwrite an existing user config on launch. Settings saved in the UI update the user config file.
+
+The dock watches the user config file and reloads changes live. An invalid edit keeps the current settings and reports the error in Settings; a valid edit applies immediately. If Settings is open, a valid external edit waits until Settings closes and does not overwrite an unsaved draft.
 
 Example:
 
@@ -146,16 +158,16 @@ match_app_ids = ["firefox"]
 | `show_delay_ms` | Auto-hide reveal delay, up to 10,000 ms. |
 | `hide_delay_ms` | Hide delay after leaving the dock, up to 60,000 ms. |
 | `animation_duration_ms` | Show/hide animation duration, up to 10,000 ms. |
-| `trigger_thickness_px` | Bottom-edge trigger region, 1–64 pixels. |
+| `trigger_thickness_px` | Trigger region along the configured dock edge, 1–64 pixels. |
 | `workspace_mode` | `"active-workspace"` to show windows from the active workspace, or `"all-workspaces"`. |
 | `renderer_backend` | `"vulkan"` (default, avoids loading OpenGL/EGL), `"gl"` (OpenGL/EGL fallback), or `"auto"` (Vulkan and OpenGL/EGL). Overridden by `WGPU_BACKEND`. Changing this setting requires restarting the dock. |
 | `monitor` | Optional output connector name, such as `"DP-1"`. Leave unset for automatic selection. Changing this setting requires restarting the dock. |
 
 ### Pinned applications
 
-Each `[[pinned]]` entry uses a desktop entry ID ending in `.desktop`. `match_app_ids` is optional and lists extra Niri app IDs that should be treated as the same application. Usually the picker manages pins and their order; edit this section manually only when you need to set an explicit app ID match.
+Each `[[pinned]]` entry uses a desktop entry ID ending in `.desktop`. `match_app_ids` is optional and lists extra Niri app IDs that should be treated as the same application. The dock also matches windows by desktop entry ID, startup WM class, `X-Flatpak` ID, executable name, and normalized application name, so explicit matches are usually unnecessary. Usually the picker manages pins and their order; edit this section manually only when you need to set an explicit app ID match.
 
-Configuration keys are strict: unknown keys and invalid values are rejected. The dock currently accepts only bottom/horizontal placement even though other enum values are reserved in the schema.
+Configuration keys are strict: unknown keys and invalid values are rejected.
 
 ## Development
 
@@ -181,7 +193,7 @@ The debug setting is checked once at startup. Unset it for normal use.
 - Default config example: `config/default.toml`
 - Config load/save and backup behavior: `src/config/loader.rs`
 - Application state and message handling: `src/app/` (`mod.rs`, `dock.rs`, `popup.rs`, `visibility.rs`, `state.rs`, `pointer.rs`, `subscriptions.rs`)
-- Startup entrypoint: `src/main.rs`
+- Startup entrypoint and CLI flags: `src/main.rs`, `src/ipc.rs`
 - Desktop entry discovery and icon caches: `src/desktop.rs`
 - Layer-shell geometry, hit-testing, and input regions: `src/layout.rs`
 - Niri IPC connection and requests: `src/niri/client.rs`
@@ -201,6 +213,7 @@ src/
   niri/        Niri IPC client, event parser, compositor state
   ui/          dock, picker, popups, settings, color picker, pick list, theme styles, shared helpers
   desktop.rs   desktop entry discovery and icon resolution/handle caches
+  ipc.rs       CLI parsing and single-instance Unix socket commands
   layout.rs    layer-shell geometry, hit-testing, drag slots, input regions
   main.rs      startup entrypoint
 config/        default TOML example
@@ -211,8 +224,8 @@ vendor/        local iced_wgpu patch used by Cargo
 ## Troubleshooting
 
 - **The dock cannot connect to Niri:** start it from inside the Niri session and check that `NIRI_SOCKET` is set. IPC event logging can help diagnose updates.
-- **The dock does not appear:** check `behavior.visibility`, the trigger thickness, and whether the pointer reaches the bottom edge. Try `"always-visible"` while diagnosing auto-hide.
-- **A config change does not load:** check the path printed at startup, TOML syntax, allowed ranges, and spelling. Unknown keys are rejected. Use the Settings panel to restore defaults or correct the file.
+- **The dock does not appear:** check `behavior.visibility`, the trigger thickness, and whether the pointer reaches the configured dock edge. Try `"always-visible"` while diagnosing auto-hide. Run `niri-dock --show` to force it visible.
+- **A config change does not load:** check the path printed at startup, TOML syntax, allowed ranges, and spelling. Unknown keys are rejected. The current settings stay active when reload fails, and Settings shows the error. Use the Settings panel to restore defaults or correct the file.
 - **The selected monitor did not change:** monitor selection is applied when the dock starts; restart it after saving the connector name.
 - **Renderer backend / Vulkan issues:** `behavior.renderer_backend` defaults to `"vulkan"` to avoid loading OpenGL/EGL. On systems or VMs without working Vulkan, set it to `"gl"` or `"auto"` and restart the dock (or override it at launch with `WGPU_BACKEND`).
 - **Hybrid GPU selection:** the vendored renderer defaults to `PowerPreference::LowPower` to prefer an integrated GPU. If an external monitor is wired directly to a discrete GPU or you need discrete GPU rendering, launch with `WGPU_POWER_PREF=high`.

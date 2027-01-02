@@ -71,13 +71,186 @@ pub(crate) fn subscription(state: &PickerSpike) -> Subscription<Message> {
     } else {
         Subscription::none()
     };
+    let launch_guard = if state.has_active_launch(Instant::now()) {
+        iced::time::every(Duration::from_millis(250)).map(|_| Message::LaunchGuardTick)
+    } else {
+        Subscription::none()
+    };
     Subscription::batch([
         key_events,
         pointer_events,
         animation,
+        launch_guard,
         iced::window::close_events().map(Message::WindowClosed),
         Subscription::run(niri_updates),
+        Subscription::run(command_updates),
+        Subscription::run(config_updates),
+        Subscription::run(application_catalog_updates),
     ])
+}
+
+fn application_catalog_updates() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(
+        4,
+        |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
+            use iced::futures::{SinkExt, StreamExt, future};
+            use notify::{EventKind, RecursiveMode, Watcher};
+            use std::collections::HashSet;
+
+            let directories = crate::desktop::application_directories();
+            if directories.is_empty() {
+                future::pending::<()>().await;
+                return;
+            }
+            let (sender, mut receiver) = iced::futures::channel::mpsc::unbounded::<()>();
+            let mut watcher =
+                match notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                    let Ok(event) = event else {
+                        return;
+                    };
+                    if matches!(
+                        event.kind,
+                        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+                    ) {
+                        let _ = sender.unbounded_send(());
+                    }
+                }) {
+                    Ok(watcher) => watcher,
+                    Err(_) => {
+                        future::pending::<()>().await;
+                        return;
+                    }
+                };
+            let mut watched = HashSet::new();
+            for directory in &directories {
+                if directory.exists()
+                    && watcher
+                        .watch(directory, RecursiveMode::NonRecursive)
+                        .is_ok()
+                {
+                    watched.insert(directory.clone());
+                }
+            }
+            loop {
+                let has_unwatched = directories
+                    .iter()
+                    .any(|directory| !watched.contains(directory));
+                if has_unwatched {
+                    match tokio::time::timeout(Duration::from_secs(2), receiver.next()).await {
+                        Ok(Some(())) => {}
+                        Ok(None) => break,
+                        Err(_) => {
+                            let mut added = false;
+                            for directory in &directories {
+                                if !watched.contains(directory)
+                                    && directory.exists()
+                                    && watcher
+                                        .watch(directory, RecursiveMode::NonRecursive)
+                                        .is_ok()
+                                {
+                                    watched.insert(directory.clone());
+                                    added = true;
+                                }
+                            }
+                            if !added {
+                                continue;
+                            }
+                        }
+                    }
+                } else if receiver.next().await.is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                while receiver.try_recv().is_ok() {}
+                let applications = crate::desktop::discover_applications_async().await;
+                if output
+                    .send(Message::ApplicationsLoaded(applications))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            drop(watcher);
+        },
+    )
+}
+
+fn command_updates() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(
+        16,
+        |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
+            use iced::futures::{SinkExt, StreamExt, future};
+
+            let Some(mut receiver) = crate::ipc::take_command_receiver() else {
+                future::pending::<()>().await;
+                return;
+            };
+            while let Some(command) = receiver.next().await {
+                if output.send(Message::DockCommand(command)).await.is_err() {
+                    break;
+                }
+            }
+        },
+    )
+}
+
+fn config_updates() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(
+        4,
+        |mut output: iced::futures::channel::mpsc::Sender<Message>| async move {
+            use iced::futures::{SinkExt, StreamExt, future};
+            use notify::{EventKind, RecursiveMode, Watcher};
+
+            let Ok(path) = crate::config::config_path() else {
+                future::pending::<()>().await;
+                return;
+            };
+            let Some(parent) = path.parent().map(std::path::Path::to_path_buf) else {
+                future::pending::<()>().await;
+                return;
+            };
+            while !parent.exists() {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            let (sender, mut receiver) = iced::futures::channel::mpsc::unbounded::<()>();
+            let mut watcher =
+                match notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                    let Ok(event) = event else {
+                        return;
+                    };
+                    if matches!(
+                        event.kind,
+                        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+                    ) {
+                        let _ = sender.unbounded_send(());
+                    }
+                }) {
+                    Ok(watcher) => watcher,
+                    Err(_) => {
+                        future::pending::<()>().await;
+                        return;
+                    }
+                };
+            if watcher.watch(&parent, RecursiveMode::NonRecursive).is_err() {
+                future::pending::<()>().await;
+                return;
+            }
+            while receiver.next().await.is_some() {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                while receiver.try_recv().is_ok() {}
+                let result = crate::config::load_user_config().map_err(|error| error.to_string());
+                if output
+                    .send(Message::ConfigFileChanged(result))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            drop(watcher);
+        },
+    )
 }
 
 fn niri_updates() -> impl iced::futures::Stream<Item = Message> {

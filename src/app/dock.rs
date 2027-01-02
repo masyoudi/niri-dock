@@ -1,6 +1,6 @@
 use super::state::{matching_window_for_pin, rebuild_dock_derived, toggle_context_menu};
 use super::visibility::schedule_hide;
-use super::{ContextTarget, DragSource, Message, PickerSpike};
+use super::{ContextTarget, DragSource, LAUNCH_GUARD, Message, PickerSpike};
 use crate::config::{self, PinnedApplicationConfig};
 use crate::layout::{
     input_region_message, pin_drop_slot, pointer_is_in_trigger, pointer_is_over_pill,
@@ -14,7 +14,17 @@ use std::sync::OnceLock;
 
 static DEBUG_NIRI_EVENTS: OnceLock<bool> = OnceLock::new();
 
-pub(super) fn launch_desktop_app(desktop_file: &str) -> bool {
+pub(super) fn launch_guard_tick(state: &mut PickerSpike) {
+    let now = Instant::now();
+    state
+        .launch_started
+        .retain(|_, started| now.saturating_duration_since(*started) < LAUNCH_GUARD);
+}
+
+fn launch_desktop_app(state: &mut PickerSpike, desktop_file: &str) -> bool {
+    if state.is_launching(desktop_file) {
+        return false;
+    }
     let Some(info) = gio::DesktopAppInfo::new(desktop_file) else {
         eprintln!("desktop entry not found: {desktop_file}");
         return false;
@@ -23,6 +33,9 @@ pub(super) fn launch_desktop_app(desktop_file: &str) -> bool {
         eprintln!("launch failed for {desktop_file}: {error}");
         return false;
     }
+    state
+        .launch_started
+        .insert(desktop_file.to_owned(), Instant::now());
     true
 }
 
@@ -50,7 +63,7 @@ pub(super) fn activate_dock_application(
             focus
         };
     }
-    if launch_desktop_app(&desktop_file) {
+    if launch_desktop_app(state, &desktop_file) {
         eprintln!("launched {desktop_file}");
     }
     if close_picker {
@@ -63,7 +76,7 @@ pub(super) fn activate_dock_application(
 
 pub(super) fn launch_and_close(state: &mut PickerSpike, desktop_file: String) -> Task<Message> {
     let close_picker = state.picker_open;
-    let _ = launch_desktop_app(&desktop_file);
+    let _ = launch_desktop_app(state, &desktop_file);
     state.context_target = None;
     state.context_anchor = None;
     state.picker_open = false;
@@ -167,6 +180,7 @@ pub(super) fn end_drag(
         state.hover_animations.clear();
     }
     if state.auto_hide
+        && !state.forced_visible
         && !state.pointer_inside_dock
         && !state.pointer_inside_trigger
         && !state.picker_open
@@ -209,7 +223,10 @@ pub(super) fn toggle_pin(state: &mut PickerSpike, desktop_file: String) -> Task<
         state.settings_open = false;
         if let Some(id) = state.surface_id {
             let region = Task::done(input_region_message(id, state, state.dock_visible));
-            return if state.auto_hide && !state.pointer_inside_dock && !state.pointer_inside_trigger
+            return if state.auto_hide
+                && !state.forced_visible
+                && !state.pointer_inside_dock
+                && !state.pointer_inside_trigger
             {
                 Task::batch([region, schedule_hide(state, id)])
             } else {
@@ -313,4 +330,30 @@ pub(super) fn dock_wheel(state: &PickerSpike, id: iced::window::Id, delta: f32) 
         ));
     }
     Task::none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::new_pointer_filter;
+    use crate::config::Config;
+    use std::time::Duration;
+
+    #[test]
+    fn launch_guard_blocks_and_expires_after_six_seconds() {
+        let mut state = PickerSpike::new(Config::default(), None, new_pointer_filter());
+        state
+            .launch_started
+            .insert("firefox.desktop".to_owned(), Instant::now());
+        assert!(state.is_launching("firefox.desktop"));
+        assert!(state.has_active_launch(Instant::now()));
+
+        state.launch_started.insert(
+            "firefox.desktop".to_owned(),
+            Instant::now() - LAUNCH_GUARD - Duration::from_millis(1),
+        );
+        assert!(!state.is_launching("firefox.desktop"));
+        launch_guard_tick(&mut state);
+        assert!(state.launch_started.is_empty());
+    }
 }

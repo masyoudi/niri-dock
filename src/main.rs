@@ -14,6 +14,7 @@ mod app;
 mod config;
 mod desktop;
 mod domain;
+mod ipc;
 mod layout;
 mod niri;
 mod ui;
@@ -69,6 +70,65 @@ fn view(state: &PickerSpike, window: iced::window::Id) -> Element<'_, Message> {
 }
 
 fn main() -> Result<(), iced_exwlshell::Error> {
+    let boot_command = match ipc::parse_args(std::env::args_os().skip(1)) {
+        Ok(ipc::CliAction::Help) => {
+            println!("{}", ipc::USAGE);
+            return Ok(());
+        }
+        Ok(ipc::CliAction::Version) => {
+            println!("niri-dock {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Ok(ipc::CliAction::Run { command }) => {
+            if let Some(command) = command {
+                match ipc::send_command(command) {
+                    Ok(()) => return Ok(()),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                        ) =>
+                    {
+                        Some(command)
+                    }
+                    Err(error) => {
+                        eprintln!("niri-dock: could not send command: {error}");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                match ipc::is_running() {
+                    Ok(true) => {
+                        eprintln!("niri-dock is already running");
+                        return Ok(());
+                    }
+                    Ok(false) => None,
+                    Err(error) => {
+                        eprintln!("niri-dock: could not check running instance: {error}");
+                        None
+                    }
+                }
+            }
+        }
+        Err(error) => {
+            eprintln!("niri-dock: {error}");
+            std::process::exit(2);
+        }
+    };
+    match ipc::bind_listener() {
+        Ok(listener) => ipc::install_listener(listener),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            eprintln!("niri-dock is already running");
+            return Ok(());
+        }
+        Err(error) => {
+            eprintln!("niri-dock: command socket unavailable: {error}");
+        }
+    }
+    let boot_forced_visible = matches!(
+        boot_command,
+        Some(ipc::DockCommand::Show | ipc::DockCommand::Toggle)
+    );
     eprintln!("Niri Dock config: {}", config_path_display());
     let (initial_config, initial_settings_status) = match config::load_user_config() {
         Ok(config) => (config, None),
@@ -106,14 +166,15 @@ fn main() -> Result<(), iced_exwlshell::Error> {
     let boot_pointer_filter = std::sync::Arc::clone(&shared_pointer_filter);
     daemon(
         move || {
-            (
-                PickerSpike::new(
-                    boot_config.clone(),
-                    boot_status.clone(),
-                    std::sync::Arc::clone(&boot_pointer_filter),
-                ),
-                discover_applications_task(),
-            )
+            let mut state = PickerSpike::new(
+                boot_config.clone(),
+                boot_status.clone(),
+                std::sync::Arc::clone(&boot_pointer_filter),
+            );
+            if boot_forced_visible {
+                state.set_initial_forced_visible();
+            }
+            (state, discover_applications_task())
         },
         namespace,
         update,

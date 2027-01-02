@@ -11,12 +11,74 @@ use std::sync::{Mutex, OnceLock};
 static ICON_RESOLUTION_CACHE: OnceLock<Mutex<HashMap<String, Option<PathBuf>>>> = OnceLock::new();
 static ICON_HANDLE_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedIconHandle>>> = OnceLock::new();
 
-fn discover_applications() -> Vec<DesktopApp> {
-    let mut by_id = BTreeMap::new();
-    for app_info in gio::AppInfo::all()
-        .into_iter()
-        .filter(|app| app.should_show())
+fn clear_icon_resolution_cache() {
+    if let Some(cache) = ICON_RESOLUTION_CACHE.get()
+        && let Ok(mut cache) = cache.lock()
     {
+        cache.clear();
+    }
+}
+
+pub(crate) fn application_directories() -> Vec<PathBuf> {
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|home| !home.is_empty())
+                .map(|home| PathBuf::from(home).join(".local/share"))
+        });
+    let data_dirs = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".to_owned());
+    application_directories_from(data_home.as_deref(), &data_dirs)
+}
+
+fn application_directories_from(data_home: Option<&Path>, data_dirs: &str) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    if let Some(home) = data_home {
+        push_directory(&mut directories, home.join("applications"));
+        push_directory(
+            &mut directories,
+            home.join("flatpak/exports/share/applications"),
+        );
+    }
+    for root in data_dirs.split(':').filter(|value| !value.is_empty()) {
+        let root = Path::new(root);
+        if root.is_absolute() {
+            push_directory(&mut directories, root.join("applications"));
+        }
+    }
+    push_directory(
+        &mut directories,
+        PathBuf::from("/var/lib/flatpak/exports/share/applications"),
+    );
+    directories
+}
+
+fn push_directory(directories: &mut Vec<PathBuf>, directory: PathBuf) {
+    if !directories.contains(&directory) {
+        directories.push(directory);
+    }
+}
+
+fn discover_applications() -> Vec<DesktopApp> {
+    clear_icon_resolution_cache();
+    let mut by_id = BTreeMap::new();
+    for app_info in gio::AppInfo::all().into_iter() {
+        let desktop_app = app_info.clone().downcast::<gio::DesktopAppInfo>().ok();
+        let hidden = desktop_app
+            .as_ref()
+            .map(|app| app.boolean("Hidden"))
+            .unwrap_or(false);
+        let no_display = desktop_app
+            .as_ref()
+            .map(|app| app.boolean("NoDisplay"))
+            .unwrap_or(false);
+        if hidden || no_display {
+            continue;
+        }
         let Some(desktop_file) = app_info.id().map(|id| id.to_string()) else {
             continue;
         };
@@ -24,16 +86,26 @@ fn discover_applications() -> Vec<DesktopApp> {
         if name.trim().is_empty() {
             continue;
         }
-        let mut matching_app_ids = vec![desktop_file.clone()];
-        if let Some(stem) = desktop_file.strip_suffix(".desktop") {
-            matching_app_ids.push(stem.to_owned());
-        }
-        if let Ok(desktop_app) = app_info.clone().downcast::<gio::DesktopAppInfo>()
-            && let Some(wm_class) = desktop_app.startup_wm_class()
-            && !wm_class.trim().is_empty()
-        {
-            matching_app_ids.push(wm_class.to_string());
-        }
+        let startup_wm_class = desktop_app
+            .as_ref()
+            .and_then(|app| app.startup_wm_class())
+            .map(|value| value.to_string());
+        let flatpak_id = desktop_app
+            .as_ref()
+            .and_then(|app| app.string("X-Flatpak"))
+            .map(|value| value.to_string());
+        let executable = app_info.executable();
+        let executable_name = executable
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned);
+        let matching_app_ids = build_matching_app_ids(
+            &desktop_file,
+            startup_wm_class.as_deref(),
+            flatpak_id.as_deref(),
+            executable_name.as_deref(),
+            &name,
+        );
         let (file_icon_path, themed_icon_names) =
             app_info.icon().map(resolve_gio_icon).unwrap_or_default();
         let icon_path =
@@ -61,17 +133,48 @@ fn discover_applications() -> Vec<DesktopApp> {
     apps
 }
 
+fn build_matching_app_ids(
+    desktop_file: &str,
+    startup_wm_class: Option<&str>,
+    flatpak_id: Option<&str>,
+    executable: Option<&str>,
+    name: &str,
+) -> Vec<String> {
+    let mut aliases = Vec::new();
+    push_alias(&mut aliases, desktop_file);
+    if let Some(stem) = desktop_file.strip_suffix(".desktop") {
+        push_alias(&mut aliases, stem);
+    }
+    for alias in [startup_wm_class, flatpak_id, executable, Some(name)]
+        .into_iter()
+        .flatten()
+    {
+        push_alias(&mut aliases, alias);
+    }
+    aliases
+}
+
+fn push_alias(aliases: &mut Vec<String>, alias: &str) {
+    let alias = alias.trim();
+    if !alias.is_empty()
+        && !aliases
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(alias))
+    {
+        aliases.push(alias.to_owned());
+    }
+}
+
+pub(crate) async fn discover_applications_async() -> Vec<DesktopApp> {
+    let (sender, receiver) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(discover_applications());
+    });
+    receiver.await.unwrap_or_default()
+}
+
 pub(crate) fn discover_applications_task() -> Task<Message> {
-    Task::perform(
-        async {
-            let (sender, receiver) = iced::futures::channel::oneshot::channel();
-            std::thread::spawn(move || {
-                let _ = sender.send(discover_applications());
-            });
-            receiver.await.unwrap_or_default()
-        },
-        Message::ApplicationsLoaded,
-    )
+    Task::perform(discover_applications_async(), Message::ApplicationsLoaded)
 }
 
 fn resolve_gio_icon(icon: gio::Icon) -> (Option<PathBuf>, Vec<String>) {
@@ -202,4 +305,64 @@ pub(crate) fn cached_icon_handle(path: &Path) -> CachedIconHandle {
         cache.insert(path.to_path_buf(), handle.clone());
     }
     handle
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{application_directories_from, build_matching_app_ids};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn application_directories_include_user_system_and_flatpak() {
+        let directories = application_directories_from(
+            Some(Path::new("/home/meow/.local/share")),
+            "/usr/local/share:/usr/share:/usr/share",
+        );
+
+        assert_eq!(
+            directories,
+            vec![
+                PathBuf::from("/home/meow/.local/share/applications"),
+                PathBuf::from("/home/meow/.local/share/flatpak/exports/share/applications"),
+                PathBuf::from("/usr/local/share/applications"),
+                PathBuf::from("/usr/share/applications"),
+                PathBuf::from("/var/lib/flatpak/exports/share/applications"),
+            ]
+        );
+    }
+
+    #[test]
+    fn builds_aliases_from_desktop_entry_metadata() {
+        let aliases = build_matching_app_ids(
+            "visual-studio-code.desktop",
+            Some("Code"),
+            Some("com.visualstudio.code"),
+            Some("code"),
+            "Visual Studio Code",
+        );
+
+        assert_eq!(
+            aliases,
+            vec![
+                "visual-studio-code.desktop",
+                "visual-studio-code",
+                "Code",
+                "com.visualstudio.code",
+                "Visual Studio Code",
+            ]
+        );
+    }
+
+    #[test]
+    fn aliases_are_trimmed_and_deduplicated_case_insensitively() {
+        let aliases = build_matching_app_ids(
+            "firefox.desktop",
+            Some("firefox"),
+            None,
+            Some("  "),
+            "Firefox",
+        );
+
+        assert_eq!(aliases, vec!["firefox.desktop", "firefox"]);
+    }
 }

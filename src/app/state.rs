@@ -1,5 +1,7 @@
 use super::visibility::schedule_hide;
-use super::{ColorTarget, ContextTarget, DesktopApp, Message, PickerSpike, SettingsChange};
+use super::{
+    ColorTarget, ContextTarget, DesktopApp, Message, PickerSpike, SettingsChange, normalize_app_id,
+};
 use crate::config::{self, Config, PinnedApplicationConfig, VisibilityMode, WorkspaceMode};
 use crate::domain;
 use crate::layout::{dock_geometry_task, input_region_message, pointer_over_dock_area};
@@ -26,6 +28,7 @@ pub(super) fn toggle_context_menu(state: &mut PickerSpike, target: ContextTarget
         let region = Task::done(input_region_message(id, state, true));
         if target_is_open
             && state.auto_hide
+            && !state.forced_visible
             && !state.pointer_inside_dock
             && !state.pointer_inside_trigger
         {
@@ -67,6 +70,7 @@ pub(super) fn rebuild_app_indices(state: &mut PickerSpike) {
             .or_insert(index);
         for app_id in &app.matching_app_ids {
             apps_by_id.entry(app_id.to_lowercase()).or_insert(index);
+            apps_by_id.entry(normalize_app_id(app_id)).or_insert(index);
         }
     }
     state.dock_derived.apps_by_desktop_file = apps_by_desktop_file;
@@ -82,10 +86,12 @@ pub(super) fn rebuild_dock_derived(state: &mut PickerSpike) {
     let mut window_app_indices = Vec::with_capacity(windows.len());
     for (index, window) in windows.iter().enumerate() {
         window_indices_by_id.insert(window.id.0, index);
-        let app_index = window
-            .app_id
-            .as_deref()
-            .and_then(|app_id| apps_by_id.get(&app_id.to_lowercase()).copied());
+        let app_index = window.app_id.as_deref().and_then(|app_id| {
+            apps_by_id
+                .get(&app_id.to_lowercase())
+                .or_else(|| apps_by_id.get(&normalize_app_id(app_id)))
+                .copied()
+        });
         window_app_indices.push(app_index);
     }
 
@@ -202,6 +208,60 @@ pub(super) fn edit_settings_draft(state: &mut PickerSpike, change: SettingsChang
     }
 }
 
+fn apply_runtime_config(
+    state: &mut PickerSpike,
+    candidate: Config,
+    sync_draft: bool,
+) -> (bool, bool) {
+    let monitor_changed = state.config.behavior.monitor != candidate.behavior.monitor;
+    let backend_changed =
+        state.config.behavior.renderer_backend != candidate.behavior.renderer_backend;
+    state.config = candidate.clone();
+    if sync_draft {
+        state.settings_draft = candidate;
+    }
+    state.opacity = f32::from(state.config.dock.opacity_percent);
+    state.icon_size = f32::from(state.config.dock.icon_size);
+    state.dock_background_color = config_color(&state.config.dock.background_color);
+    state.dock_background_end_color = config_color(&state.config.dock.background_end_color);
+    state.dock_border_color = config_color(&state.config.dock.border_color);
+    state.auto_hide = state.config.behavior.visibility == VisibilityMode::AutoHide;
+    if state.auto_hide {
+        state.forced_hidden = false;
+    }
+    rebuild_dock_derived(state);
+    state.show_generation = state.show_generation.wrapping_add(1);
+    state.hide_generation = state.hide_generation.wrapping_add(1);
+    let (inside_dock, inside_trigger) = pointer_over_dock_area(state);
+    state.pointer_inside_dock = inside_dock;
+    state.pointer_inside_trigger = inside_trigger;
+    state.dock_visible = state.forced_visible
+        || (!state.auto_hide && !state.forced_hidden)
+        || state.settings_open
+        || state.picker_open;
+    state.visibility_progress = if state.dock_visible { 1.0 } else { 0.0 };
+    state.visibility_animation = visibility_animation(
+        state.dock_visible,
+        state.config.behavior.animation_duration_ms,
+    );
+    (monitor_changed, backend_changed)
+}
+
+fn apply_config_status(monitor_changed: bool, backend_changed: bool, prefix: &str) -> String {
+    match (monitor_changed, backend_changed) {
+        (true, true) => {
+            format!("{prefix} Monitor and renderer backend take effect after restarting the dock.")
+        }
+        (true, false) => {
+            format!("{prefix} The selected monitor takes effect after restarting the dock.")
+        }
+        (false, true) => {
+            format!("{prefix} The renderer backend takes effect after restarting the dock.")
+        }
+        (false, false) => format!("{prefix} Applied."),
+    }
+}
+
 pub(super) fn apply_settings_draft(state: &mut PickerSpike) -> Task<Message> {
     let mut candidate = state.settings_draft.clone();
     candidate.pinned = state.config.pinned.clone();
@@ -214,45 +274,73 @@ pub(super) fn apply_settings_draft(state: &mut PickerSpike) -> Task<Message> {
         return Task::none();
     }
 
-    let monitor_changed = state.config.behavior.monitor != candidate.behavior.monitor;
-    let backend_changed =
-        state.config.behavior.renderer_backend != candidate.behavior.renderer_backend;
-    state.config = candidate.clone();
-    state.settings_draft = candidate;
-    state.opacity = f32::from(state.config.dock.opacity_percent);
-    state.icon_size = f32::from(state.config.dock.icon_size);
-    state.dock_background_color = config_color(&state.config.dock.background_color);
-    state.dock_background_end_color = config_color(&state.config.dock.background_end_color);
-    state.dock_border_color = config_color(&state.config.dock.border_color);
-    state.auto_hide = state.config.behavior.visibility == VisibilityMode::AutoHide;
-    rebuild_dock_derived(state);
-    state.show_generation = state.show_generation.wrapping_add(1);
-    state.hide_generation = state.hide_generation.wrapping_add(1);
-    let (inside_dock, inside_trigger) = pointer_over_dock_area(state);
-    state.pointer_inside_dock = inside_dock;
-    state.pointer_inside_trigger = inside_trigger;
-    state.dock_visible = !state.auto_hide || state.settings_open || state.picker_open;
-    state.visibility_progress = if state.dock_visible { 1.0 } else { 0.0 };
-    state.visibility_animation = visibility_animation(
-        state.dock_visible,
-        state.config.behavior.animation_duration_ms,
-    );
-    state.settings_status = Some(match (monitor_changed, backend_changed) {
-        (true, true) => {
-            "Settings saved. Monitor and renderer backend take effect after restarting the dock."
-                .to_owned()
-        }
-        (true, false) => {
-            "Settings saved. The selected monitor takes effect after restarting the dock."
-                .to_owned()
-        }
-        (false, true) => {
-            "Settings saved. The renderer backend takes effect after restarting the dock."
-                .to_owned()
-        }
-        (false, false) => "Settings saved and applied.".to_owned(),
-    });
+    let (monitor_changed, backend_changed) = apply_runtime_config(state, candidate, true);
+    state.pending_config_reload = None;
+    state.settings_status = Some(apply_config_status(
+        monitor_changed,
+        backend_changed,
+        "Settings saved.",
+    ));
 
+    state
+        .surface_id
+        .map_or_else(Task::none, |id| dock_geometry_task(state, id))
+}
+
+pub(super) fn config_file_changed(
+    state: &mut PickerSpike,
+    result: Result<Config, String>,
+) -> Task<Message> {
+    match result {
+        Err(error) => {
+            let message =
+                format!("Config file could not be reloaded; keeping current settings. {error}");
+            eprintln!("{message}");
+            state.pending_config_reload = None;
+            state.settings_status = Some(message);
+            Task::none()
+        }
+        Ok(candidate) => {
+            if candidate == state.config {
+                state.pending_config_reload = None;
+                state.settings_status =
+                    Some("Config file matches the current settings.".to_owned());
+                return Task::none();
+            }
+            if state.settings_open {
+                state.pending_config_reload = Some(candidate);
+                state.settings_status = Some(
+                    "Config file changed on disk. Close Settings to apply the new configuration."
+                        .to_owned(),
+                );
+                return Task::none();
+            }
+            state.pending_config_reload = None;
+            apply_external_config(state, candidate)
+        }
+    }
+}
+
+pub(super) fn apply_pending_config_reload(state: &mut PickerSpike) -> Task<Message> {
+    if state.settings_open {
+        return Task::none();
+    }
+    let Some(candidate) = state.pending_config_reload.take() else {
+        return Task::none();
+    };
+    if candidate == state.config {
+        return Task::none();
+    }
+    apply_external_config(state, candidate)
+}
+
+fn apply_external_config(state: &mut PickerSpike, candidate: Config) -> Task<Message> {
+    let (monitor_changed, backend_changed) = apply_runtime_config(state, candidate, true);
+    state.settings_status = Some(apply_config_status(
+        monitor_changed,
+        backend_changed,
+        "Config reloaded.",
+    ));
     state
         .surface_id
         .map_or_else(Task::none, |id| dock_geometry_task(state, id))
@@ -312,4 +400,73 @@ pub(super) fn start_visibility_transition(state: &mut PickerSpike, target: f32) 
             )));
     state.visibility_animation.go_mut(target >= 0.5, now);
     state.visibility_progress = state.visibility_animation.interpolate(0.0, 1.0, now);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::new_pointer_filter;
+
+    fn test_state() -> PickerSpike {
+        PickerSpike::new(Config::default(), None, new_pointer_filter())
+    }
+
+    #[test]
+    fn config_reload_waits_while_settings_is_open() {
+        let mut state = test_state();
+        state.settings_open = true;
+        let mut next = state.config.clone();
+        next.dock.icon_size = 48;
+
+        let _ = config_file_changed(&mut state, Ok(next.clone()));
+
+        assert_eq!(state.config, Config::default());
+        assert_eq!(state.settings_draft, Config::default());
+        assert_eq!(state.pending_config_reload, Some(next));
+        assert!(
+            state
+                .settings_status
+                .as_deref()
+                .is_some_and(|status| status.contains("Close Settings"))
+        );
+
+        state.settings_open = false;
+        let _ = apply_pending_config_reload(&mut state);
+
+        assert_eq!(state.config.dock.icon_size, 48);
+        assert_eq!(state.settings_draft.dock.icon_size, 48);
+        assert!(state.pending_config_reload.is_none());
+    }
+
+    #[test]
+    fn config_reload_applies_valid_file_when_closed() {
+        let mut state = test_state();
+        let mut next = state.config.clone();
+        next.dock.icon_size = 52;
+
+        let _ = config_file_changed(&mut state, Ok(next));
+
+        assert_eq!(state.config.dock.icon_size, 52);
+        assert_eq!(state.settings_draft.dock.icon_size, 52);
+    }
+
+    #[test]
+    fn invalid_config_reload_keeps_current_settings() {
+        let mut state = test_state();
+        state.settings_open = true;
+        let mut pending = state.config.clone();
+        pending.dock.icon_size = 48;
+        state.pending_config_reload = Some(pending);
+
+        let _ = config_file_changed(&mut state, Err("bad toml".to_owned()));
+
+        assert_eq!(state.config, Config::default());
+        assert!(state.pending_config_reload.is_none());
+        assert!(
+            state
+                .settings_status
+                .as_deref()
+                .is_some_and(|status| status.contains("keeping current settings"))
+        );
+    }
 }

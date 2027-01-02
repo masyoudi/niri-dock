@@ -109,10 +109,9 @@ fn dock_item_content<'a>(
 }
 
 pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
-    if state.auto_hide
-        && !state.dock_visible
+    if !state.dock_visible
         && !state.niri_state.overview_open
-        && (!state.applications_loaded || state.warmup_ready)
+        && (!state.applications_loaded || state.warmup_ready || !state.auto_hide)
     {
         let hidden_surface = container(text("")).width(Length::Fill).height(Length::Fill);
         return iced::widget::sensor::Sensor::new(hidden_surface)
@@ -210,7 +209,15 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
         };
         let dragged = drag_is_active(state)
             && matches!(state.drag_source.as_ref(), Some(DragSource::Pin(source)) if source == &pin.desktop_file);
-        let item_alpha = visual_alpha * if dragged { 0.34 } else { 1.0 };
+        let launching = state.is_launching(&pin.desktop_file);
+        let item_alpha = visual_alpha
+            * if dragged {
+                0.34
+            } else if launching {
+                0.55
+            } else {
+                1.0
+            };
         let hover_key = DockHoverItem::Pin(index);
         let hover_multiplier = hover_scale(state, hover_key, now);
         let item: Element<'_, Message> = icon_path
@@ -231,7 +238,25 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
             .height(Length::Fixed(icon_size))
             .align_x(Alignment::Center)
             .align_y(Alignment::Center);
+        let item: Element<'_, Message> = if launching {
+            let launching_mark = container(text("…").size(16).style(move |theme: &iced::Theme| {
+                iced::widget::text::Style {
+                    color: Some(alpha(theme.palette().text, item_alpha)),
+                }
+            }))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center);
+            stack![item, launching_mark]
+                .width(Length::Fixed(icon_size))
+                .height(Length::Fixed(icon_size))
+                .into()
+        } else {
+            item.into()
+        };
         let pin_window = crate::matching_window_for_pin(state, &pin.desktop_file);
+        let pin_window_id = pin_window.map(|window| window.id.0);
         let running = pin_window.is_some();
         let focused = pin_window.is_some_and(|window| window.is_focused);
         let (indicator_width, indicator_height, indicator_radius) = indicator_metrics(
@@ -258,20 +283,20 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
                 ..Default::default()
             });
         let indicator: Element<'_, Message> = indicator.into();
-        let item: Element<'_, Message> = item.into();
         let content = dock_item_content(position, item, indicator);
-        pinned.push(
-            iced::widget::mouse_area(button(content).padding(button_padding).style(
-                move |theme, status| application_button_style(theme, status, focused, item_alpha),
-            ))
-            .on_press(Message::BeginDrag(DragSource::Pin(
-                pin.desktop_file.clone(),
-            )))
-            .on_enter(Message::DockItemHovered(hover_key))
-            .on_exit(Message::DockItemHoverLeft)
-            .on_right_press(Message::ShowPinMenu(pin.desktop_file.clone()))
-            .into(),
-        );
+        let mut pin_area = iced::widget::mouse_area(button(content).padding(button_padding).style(
+            move |theme, status| application_button_style(theme, status, focused, item_alpha),
+        ))
+        .on_press(Message::BeginDrag(DragSource::Pin(
+            pin.desktop_file.clone(),
+        )))
+        .on_enter(Message::DockItemHovered(hover_key))
+        .on_exit(Message::DockItemHoverLeft)
+        .on_right_press(Message::ShowPinMenu(pin.desktop_file.clone()));
+        if let Some(window_id) = pin_window_id {
+            pin_area = pin_area.on_middle_press(Message::CloseWindow(window_id));
+        }
+        pinned.push(pin_area.into());
     }
     if state.drag_target == Some(state.config.pinned.len()) {
         pinned.push(insertion_preview().into());
@@ -368,6 +393,7 @@ pub(crate) fn view(state: &PickerSpike) -> Element<'_, Message> {
                 id: window.id.0,
                 desktop_file,
             })
+            .on_middle_press(Message::CloseWindow(window.id.0))
             .into(),
         );
     }

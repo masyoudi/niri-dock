@@ -2,8 +2,8 @@ use super::popups::popup_frame;
 use super::settings::settings_view;
 use super::theme::{
     popup_app_row_style, popup_app_select_button_style, popup_ghost_button_style,
-    popup_inset_color, popup_scrollbar, popup_scrollbar_style, popup_tab_style,
-    popup_text_input_style, popup_tooltip_style,
+    popup_inset_color, popup_muted_text_color, popup_scrollbar, popup_scrollbar_style,
+    popup_tab_style, popup_text_input_style, popup_tooltip_style,
 };
 use crate::app::CachedIconHandle;
 use crate::*;
@@ -110,10 +110,13 @@ pub(super) fn picker_view(state: &PickerSpike) -> Element<'_, Message> {
                 column![Space::new().height(iced::Pixels(first as f32 * PICKER_ROW_PITCH))],
                 |list, (index, &app_index)| {
                     let name = &state.applications[app_index];
+                    let launching = state.is_launching(&name.desktop_file);
                     let app_icon: Element<'_, Message> = app_icon_path(name)
                         .map(cached_icon_handle)
                         .or_else(fallback_app_icon)
-                        .map(|handle| icon_handle_element(handle, 24.0, 1.0))
+                        .map(|handle| {
+                            icon_handle_element(handle, 24.0, if launching { 0.55 } else { 1.0 })
+                        })
                         .unwrap_or_else(|| text(" ").width(Length::Fixed(24.0)).into());
                     let launch_icon: Element<'_, Message> = iced::widget::svg(launch_icon())
                         .width(Length::Fixed(16.0))
@@ -127,17 +130,35 @@ pub(super) fn picker_view(state: &PickerSpike) -> Element<'_, Message> {
                         .dock_derived
                         .matching_window_indices
                         .contains_key(name.desktop_file.as_str());
-                    let launch_action = tooltip(
-                        button(launch_icon)
-                            .on_press(Message::LaunchPickerApplication(name.desktop_file.clone()))
-                            .padding(5)
-                            .style(popup_ghost_button_style),
-                        text("Launch application").size(11),
-                        tooltip::Position::Top,
-                    )
-                    .gap(8)
-                    .padding(8)
-                    .style(popup_tooltip_style);
+                    let launch_action: Element<'_, Message> = if launching {
+                        container(text("Launching…").size(10).style(|_theme| {
+                            iced::widget::text::Style {
+                                color: Some(popup_muted_text_color()),
+                            }
+                        }))
+                        .padding(Padding {
+                            left: 5.0,
+                            right: 5.0,
+                            ..Padding::ZERO
+                        })
+                        .align_y(Alignment::Center)
+                        .into()
+                    } else {
+                        tooltip(
+                            button(launch_icon)
+                                .on_press(Message::LaunchPickerApplication(
+                                    name.desktop_file.clone(),
+                                ))
+                                .padding(5)
+                                .style(popup_ghost_button_style),
+                            text("Launch application").size(11),
+                            tooltip::Position::Top,
+                        )
+                        .gap(8)
+                        .padding(8)
+                        .style(popup_tooltip_style)
+                        .into()
+                    };
                     let pin_action = tooltip(
                         button(pin_icon)
                             .on_press(Message::TogglePin(name.desktop_file.clone()))

@@ -466,7 +466,7 @@ fn pin_insertion_slot(
 }
 
 fn dock_exclusive_zone(state: &PickerSpike) -> i32 {
-    if state.auto_hide {
+    if state.auto_hide || !state.dock_visible {
         // Move clear of other panels, but reserve no space while hidden.
         0
     } else {
@@ -555,7 +555,7 @@ pub(crate) fn input_region_message(
                     let (x, y, w, h) = trigger_rect;
                     let _ = region.add(x, y, w, h);
                 }
-            } else {
+            } else if auto_hide {
                 let (x, y, w, h) = trigger_rect;
                 let _ = region.add(x, y, w, h);
             }
