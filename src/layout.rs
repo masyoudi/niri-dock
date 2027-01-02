@@ -466,16 +466,13 @@ fn pin_insertion_slot(
 }
 
 fn dock_exclusive_zone(state: &PickerSpike) -> i32 {
-    if !state.auto_hide {
+    if state.auto_hide || !state.dock_visible {
+        // Move clear of other panels, but reserve no space while hidden.
+        0
+    } else {
         dock_height_from_config(&state.config.dock)
             .saturating_add(u32::from(state.config.dock.inset_px))
             .min(i32::MAX as u32) as i32
-    } else if !state.dock_visible {
-        0
-    } else {
-        let base = dock_height_from_config(&state.config.dock)
-            .saturating_add(u32::from(state.config.dock.inset_px)) as f32;
-        (base * state.visibility_progress).round() as i32
     }
 }
 

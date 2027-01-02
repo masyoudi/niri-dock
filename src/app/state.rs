@@ -390,7 +390,6 @@ pub(super) fn start_visibility_transition(state: &mut PickerSpike, target: f32) 
     let now = Instant::now();
     state.hovered_item = None;
     state.hover_animations.clear();
-    state.visibility_progress = state.visibility_animation.interpolate(0.0, 1.0, now);
     state.visibility_animation =
         state
             .visibility_animation
