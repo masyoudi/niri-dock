@@ -13,11 +13,10 @@ use self::pointer::{SharedPointerFilter, sync_pointer_filter};
 use self::state::{
     apply_settings_draft, edit_settings_draft, rebuild_dock_derived, visibility_animation,
 };
-use crate::config::{Config, VisibilityMode};
+use crate::config::{Config, Position, VisibilityMode};
 use crate::ui::config_color;
 use crate::*;
-use iced::widget::image;
-use iced_exwlshell::reexport::{Anchor, LayerSize};
+use iced::widget::{image, operation, scrollable};
 use iced_exwlshell::to_exwlshell_message;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -99,6 +98,7 @@ pub(super) enum SettingsInputTarget {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SettingsChoiceTarget {
+    Position,
     BackgroundMode,
     BorderStyle,
     Scrollbar,
@@ -141,6 +141,7 @@ pub(super) struct ColorPickerState {
 
 #[derive(Debug, Clone)]
 pub(super) enum SettingsChange {
+    Position(Position),
     BackgroundColor(String),
     BackgroundMode(BackgroundMode),
     GradientEndColor(String),
@@ -416,6 +417,7 @@ pub(super) enum Message {
     IpcActionFinished(Result<(), String>),
     NiriUpdate(niri::IpcUpdate),
     DockScrollChanged(f32),
+    DockScrollTo(f32),
     PickerScrollChanged {
         offset: f32,
         viewport_height: f32,
@@ -439,26 +441,28 @@ pub(super) enum Message {
 
 pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message> {
     let previous_dock_height = dock_surface_height(state);
-    let previous_popup_height = popup_surface_height(state);
+    let previous_position = state.config.dock.position;
+    let previous_popup_metric = popup_surface_metric(state);
     let previous_popup_blocks = popup_blocks_input(state);
 
     let mut task = update_message(state, message);
 
     let dock_height = dock_surface_height(state);
-    if previous_dock_height != dock_height
+    let position = state.config.dock.position;
+    if (previous_dock_height != dock_height || previous_position != position)
         && let Some(id) = state.surface_id
     {
         task = Task::batch([
             task,
             Task::done(Message::LayoutChange {
                 id,
-                anchor: Anchor::Bottom,
-                size: LayerSize::fill_width(dock_height),
+                anchor: dock_anchor(position),
+                size: dock_layer_size(position, dock_height),
             }),
         ]);
     }
 
-    let popup_height = popup_surface_height(state);
+    let popup_metric = popup_surface_metric(state);
     let popup_blocks = popup_blocks_input(state);
     if popup_surface_needed(state) {
         if state.popup_surface_id.is_none() {
@@ -473,13 +477,13 @@ pub(super) fn update(state: &mut PickerSpike, message: Message) -> Task<Message>
         if let Some(id) = state.popup_surface_id
             && state.popup_surface_ready
         {
-            if previous_popup_height != popup_height {
+            if previous_popup_metric != popup_metric || previous_position != position {
                 task = Task::batch([
                     task,
                     Task::done(Message::LayoutChange {
                         id,
-                        anchor: Anchor::Bottom,
-                        size: LayerSize::fill_width(popup_height),
+                        anchor: popup_anchor(position),
+                        size: popup_layer_size(state),
                     }),
                     Task::done(popup_input_region_message(id, state)),
                 ]);
@@ -557,6 +561,16 @@ fn update_message(state: &mut PickerSpike, message: Message) -> Task<Message> {
         Message::IpcActionFinished(Ok(())) => {}
         Message::NiriUpdate(update) => return dock::handle_niri_update(state, update),
         Message::DockScrollChanged(offset) => state.dock_scroll_offset = offset,
+        Message::DockScrollTo(offset) => {
+            let vertical = crate::layout::dock_is_vertical(state.config.dock.position);
+            return operation::scroll_to::<Message>(
+                "dock-scroll",
+                scrollable::AbsoluteOffset {
+                    x: if vertical { 0.0 } else { offset },
+                    y: if vertical { offset } else { 0.0 },
+                },
+            );
+        }
         Message::DockWheel { id, delta } => return dock::dock_wheel(state, id, delta),
         Message::ApplicationsLoaded(applications) => {
             popup::applications_loaded(state, applications)

@@ -156,6 +156,7 @@ pub(super) fn edit_settings_draft(state: &mut PickerSpike, change: SettingsChang
     };
     let draft = &mut state.settings_draft;
     match change {
+        SettingsChange::Position(value) => draft.dock.position = value,
         SettingsChange::BackgroundColor(value) => draft.dock.background_color = value,
         SettingsChange::BackgroundMode(value) => draft.dock.background_mode = value,
         SettingsChange::GradientEndColor(value) => draft.dock.background_end_color = value,

@@ -1,6 +1,7 @@
 use super::color_picker::settings_color_row;
 use super::pick_list::AccessiblePickList;
 use super::theme::*;
+use crate::config::Position;
 use crate::*;
 use iced::widget::{button, column, container, row, scrollable, slider, text, text_input};
 
@@ -8,6 +9,11 @@ pub(crate) fn settings_view(state: &PickerSpike) -> Element<'_, Message> {
     let draft = &state.settings_draft;
     let mut fields = column![text("Dock appearance").size(16)].spacing(8);
     fields = fields
+        .push(settings_choice_row(
+            "Position",
+            SettingsChoiceTarget::Position,
+            state,
+        ))
         .push(settings_color_row(
             "Background",
             ColorTarget::Background,
@@ -318,6 +324,7 @@ pub(super) fn settings_slider_row(
 
 pub(crate) fn settings_focus_order(draft: &Config) -> Vec<SettingsFocusTarget> {
     let mut order = vec![
+        SettingsFocusTarget::Choice(SettingsChoiceTarget::Position),
         SettingsFocusTarget::Input(SettingsInputTarget::BackgroundColor),
         SettingsFocusTarget::Choice(SettingsChoiceTarget::BackgroundMode),
     ];
@@ -368,6 +375,25 @@ fn settings_config_label() -> &'static str {
     static CONFIG_LABEL: OnceLock<String> = OnceLock::new();
     CONFIG_LABEL.get_or_init(|| format!("Config: {}", config_path_display()))
 }
+
+const POSITION_OPTIONS: &[SettingsChoiceOption] = &[
+    SettingsChoiceOption {
+        label: "Top",
+        change: SettingsChange::Position(Position::Top),
+    },
+    SettingsChoiceOption {
+        label: "Left",
+        change: SettingsChange::Position(Position::Left),
+    },
+    SettingsChoiceOption {
+        label: "Right",
+        change: SettingsChange::Position(Position::Right),
+    },
+    SettingsChoiceOption {
+        label: "Bottom",
+        change: SettingsChange::Position(Position::Bottom),
+    },
+];
 
 const BACKGROUND_MODE_OPTIONS: &[SettingsChoiceOption] = &[
     SettingsChoiceOption {
@@ -477,6 +503,7 @@ pub(crate) fn settings_choice_options(
     target: SettingsChoiceTarget,
 ) -> &'static [SettingsChoiceOption] {
     match target {
+        SettingsChoiceTarget::Position => POSITION_OPTIONS,
         SettingsChoiceTarget::BackgroundMode => BACKGROUND_MODE_OPTIONS,
         SettingsChoiceTarget::BorderStyle => BORDER_STYLE_OPTIONS,
         SettingsChoiceTarget::Scrollbar => SCROLLBAR_OPTIONS,
@@ -490,6 +517,12 @@ pub(crate) fn settings_choice_options(
 
 pub(crate) fn selected_settings_choice(draft: &Config, target: SettingsChoiceTarget) -> usize {
     match target {
+        SettingsChoiceTarget::Position => match draft.dock.position {
+            Position::Top => 0,
+            Position::Left => 1,
+            Position::Right => 2,
+            Position::Bottom => 3,
+        },
         SettingsChoiceTarget::BackgroundMode => {
             usize::from(draft.dock.background_mode == BackgroundMode::LinearGradient)
         }

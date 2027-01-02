@@ -10,7 +10,6 @@ use crate::ui::{persist_settings, set_hover_target};
 use gio::prelude::AppInfoExt;
 use iced::Task;
 use iced::time::Instant;
-use iced::widget::{operation, scrollable};
 use std::sync::OnceLock;
 
 static DEBUG_NIRI_EVENTS: OnceLock<bool> = OnceLock::new();
@@ -118,7 +117,7 @@ pub(super) fn end_drag(
     }
     if let Some((x, y)) = state.pointer_position {
         state.pointer_inside_dock = pointer_is_over_pill(state, x, y);
-        state.pointer_inside_trigger = pointer_is_in_trigger(state, y);
+        state.pointer_inside_trigger = pointer_is_in_trigger(state, x, y);
     }
     if let Some(slot) = target {
         match source {
@@ -309,11 +308,9 @@ pub(super) fn handle_niri_update(
 
 pub(super) fn dock_wheel(state: &PickerSpike, id: iced::window::Id, delta: f32) -> Task<Message> {
     if state.surface_id == Some(id) && delta.abs() > f32::EPSILON {
-        let offset = (state.dock_scroll_offset - delta).max(0.0);
-        return operation::scroll_to::<Message>(
-            "dock-scroll",
-            scrollable::AbsoluteOffset { x: offset, y: 0.0 },
-        );
+        return Task::done(Message::DockScrollTo(
+            (state.dock_scroll_offset - delta).max(0.0),
+        ));
     }
     Task::none()
 }

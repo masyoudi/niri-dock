@@ -2,12 +2,30 @@ use crate::config::PinnedApplicationConfig;
 use crate::*;
 use std::time::Duration;
 
-pub(crate) fn picker_anchor_left(state: &PickerSpike) -> f32 {
-    let surface_width = if state.surface_width > 0 {
-        state.surface_width
+pub(crate) fn picker_popup_rect(state: &PickerSpike) -> (f32, f32, f32, f32) {
+    let position = state.config.dock.position;
+    let surface_height = popup_geometry_height(state) as f32;
+    if dock_is_vertical(position) {
+        let (_, pill_top, _, _) = dock_pill_rect(state);
+        let icon_size = f32::from(state.config.dock.icon_size);
+        let button_padding = f32::from(state.config.dock.padding);
+        let grid_center_y = pill_top + PILL_EDGE_INSET + button_padding + icon_size / 2.0;
+        let top = (grid_center_y - PICKER_POPUP_HEIGHT / 2.0)
+            .clamp(0.0, (surface_height - PICKER_POPUP_HEIGHT).max(0.0));
+        let left = vertical_popup_left(state, PICKER_POPUP_WIDTH);
+        (left, top, PICKER_POPUP_WIDTH, PICKER_POPUP_HEIGHT)
     } else {
-        u32::from(dock_input_width(state))
-    } as f32;
+        (
+            picker_anchor_left(state),
+            picker_popup_top(state),
+            PICKER_POPUP_WIDTH,
+            PICKER_POPUP_HEIGHT,
+        )
+    }
+}
+
+pub(crate) fn picker_anchor_left(state: &PickerSpike) -> f32 {
+    let surface_width = popup_geometry_width(state) as f32;
     let pill_width = if state.pill_width > 0 {
         state.pill_width
     } else {
@@ -16,31 +34,33 @@ pub(crate) fn picker_anchor_left(state: &PickerSpike) -> f32 {
     let pill_left = ((surface_width - pill_width) / 2.0).max(0.0);
     let icon_size = f32::from(state.config.dock.icon_size);
     let button_padding = f32::from(state.config.dock.padding);
-    let grid_center = pill_left + 2.0 + 12.0 + button_padding + icon_size / 2.0;
+    let grid_center = pill_left + PILL_EDGE_INSET + button_padding + icon_size / 2.0;
     (grid_center - PICKER_POPUP_WIDTH / 2.0)
         .clamp(0.0, (surface_width - PICKER_POPUP_WIDTH).max(0.0))
 }
 
+pub(crate) fn picker_popup_top(state: &PickerSpike) -> f32 {
+    let dock_thickness = dock_surface_height(state) as f32;
+    let shift_y = popup_y_shift(state);
+    match state.config.dock.position {
+        config::Position::Top => dock_thickness - shift_y + POPUP_GAP,
+        _ => (-shift_y - POPUP_GAP - PICKER_POPUP_HEIGHT).max(0.0),
+    }
+}
+
 pub(crate) fn color_picker_rect(state: &PickerSpike) -> (f32, f32) {
     let surface_height = popup_geometry_height(state) as f32;
-    let popup_top = (surface_height
-        - dock_height_from_config(&state.config.dock) as f32
-        - f32::from(state.config.dock.inset_px)
-        - POPUP_SURFACE_EXTRA_HEIGHT as f32)
-        .max(0.0);
-    let popup_left = picker_anchor_left(state);
+    let (popup_left, popup_top, popup_width, _) = picker_popup_rect(state);
     let anchor = state
         .color_picker
         .as_ref()
         .and_then(|picker| picker.anchor)
         .unwrap_or((
-            popup_left + PICKER_POPUP_WIDTH / 2.0,
+            popup_left + popup_width / 2.0,
             popup_top + PICKER_POPUP_HEIGHT / 2.0,
         ));
-    let left = (anchor.0 - COLOR_PICKER_WIDTH / 2.0).clamp(
-        popup_left,
-        popup_left + PICKER_POPUP_WIDTH - COLOR_PICKER_WIDTH,
-    );
+    let left = (anchor.0 - COLOR_PICKER_WIDTH / 2.0)
+        .clamp(popup_left, popup_left + popup_width - COLOR_PICKER_WIDTH);
     let top = (anchor.1 - COLOR_PICKER_HEIGHT - 8.0)
         .clamp(0.0, (surface_height - COLOR_PICKER_HEIGHT).max(0.0));
     (left, top)
@@ -59,10 +79,10 @@ pub(crate) fn drag_ghost_view(state: &PickerSpike) -> Option<Element<'_, Message
     if !drag_is_active(state) {
         return None;
     }
-    let (x, dock_y) = state.pointer_position?;
-    let dock_height = dock_geometry_height(state) as f32;
+    let (dock_x, dock_y) = state.pointer_position?;
+    let popup_width = popup_geometry_width(state) as f32;
     let popup_height = popup_geometry_height(state) as f32;
-    let y = dock_y + (popup_height - dock_height).max(0.0);
+    let (x, y) = dock_point_to_popup(dock_x, dock_y, popup_x_shift(state), popup_y_shift(state));
     let desktop_file = match source {
         DragSource::Pin(desktop_file) => Some(desktop_file),
         DragSource::Running { desktop_file, .. } => desktop_file.as_ref(),
@@ -125,7 +145,7 @@ pub(crate) fn drag_ghost_view(state: &PickerSpike) -> Option<Element<'_, Message
             },
             ..Default::default()
         });
-    let left = (x - 25.0).clamp(0.0, (state.surface_width as f32 - 50.0).max(0.0));
+    let left = (x - 25.0).clamp(0.0, (popup_width - 50.0).max(0.0));
     let top = (y - 25.0).clamp(0.0, (popup_height - 50.0).max(0.0));
     Some(
         container(card)
@@ -175,15 +195,20 @@ pub(crate) fn indicator_metrics(
     style: config::IndicatorStyle,
     icon_size: f32,
     focused: bool,
+    vertical: bool,
 ) -> (f32, f32, f32) {
-    match style {
-        config::IndicatorStyle::Dot => (
-            if focused { 6.0 } else { 5.0 },
-            if focused { 6.0 } else { 5.0 },
-            99.0,
-        ),
+    let (length, thickness, radius) = match style {
+        config::IndicatorStyle::Dot => {
+            let size = if focused { 6.0 } else { 5.0 };
+            (size, size, 99.0)
+        }
         config::IndicatorStyle::Pill => (if focused { 13.0 } else { 8.0 }, 3.0, 99.0),
         config::IndicatorStyle::Bordered => (icon_size, 3.0, 0.0),
+    };
+    if vertical {
+        (thickness, length, radius)
+    } else {
+        (length, thickness, radius)
     }
 }
 
@@ -293,4 +318,46 @@ fn hover_animation(
         .duration(duration)
         .easing(iced::animation::Easing::Custom(dock_hover_easing))
         .go(to, now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::indicator_metrics;
+    use crate::config::IndicatorStyle;
+
+    #[test]
+    fn indicator_turns_vertical_on_vertical_docks() {
+        assert_eq!(
+            indicator_metrics(IndicatorStyle::Pill, 38.0, false, false),
+            (8.0, 3.0, 99.0)
+        );
+        assert_eq!(
+            indicator_metrics(IndicatorStyle::Pill, 38.0, true, false),
+            (13.0, 3.0, 99.0)
+        );
+        assert_eq!(
+            indicator_metrics(IndicatorStyle::Pill, 38.0, false, true),
+            (3.0, 8.0, 99.0)
+        );
+        assert_eq!(
+            indicator_metrics(IndicatorStyle::Pill, 38.0, true, true),
+            (3.0, 13.0, 99.0)
+        );
+        assert_eq!(
+            indicator_metrics(IndicatorStyle::Bordered, 38.0, true, false),
+            (38.0, 3.0, 0.0)
+        );
+        assert_eq!(
+            indicator_metrics(IndicatorStyle::Bordered, 38.0, true, true),
+            (3.0, 38.0, 0.0)
+        );
+        assert_eq!(
+            indicator_metrics(IndicatorStyle::Dot, 38.0, false, false),
+            (5.0, 5.0, 99.0)
+        );
+        assert_eq!(
+            indicator_metrics(IndicatorStyle::Dot, 38.0, true, true),
+            (6.0, 6.0, 99.0)
+        );
+    }
 }

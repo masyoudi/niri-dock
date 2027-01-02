@@ -1,6 +1,8 @@
 use super::{Message, PickerSpike};
+use crate::config::Position;
 use crate::layout::{
-    dock_geometry_height, dock_input_width, edge_trigger_height, popup_geometry_height,
+    dock_geometry_height, dock_pill_rect, edge_trigger_height, popup_point_to_dock, popup_x_shift,
+    popup_y_shift,
 };
 use iced::Subscription;
 use std::collections::HashMap;
@@ -9,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PointerFilter {
+    position: Position,
     dock_surface: Option<iced::window::Id>,
     popup_surface: Option<iced::window::Id>,
     drag_active: bool,
@@ -18,7 +21,8 @@ pub(crate) struct PointerFilter {
     pill_bottom: f32,
     trigger_top: f32,
     dock_height: f32,
-    popup_height: f32,
+    popup_shift_x: f32,
+    popup_shift_y: f32,
 }
 
 pub(crate) type SharedPointerFilter = Arc<Mutex<PointerFilter>>;
@@ -40,7 +44,7 @@ pub(crate) fn redraw_scope(
     let popup = || filter.popup_surface.map_or(Scope::None, Scope::Window);
 
     match message {
-        Message::IpcActionFinished(_) | Message::DockScrollChanged(_) => Scope::None,
+        Message::IpcActionFinished(_) => Scope::None,
         Message::NiriUpdate(update) if update.state.is_none() => Scope::None,
         Message::PointerEntered(id) | Message::PointerLeft(id) => {
             if filter.popup_surface == Some(*id) {
@@ -61,6 +65,8 @@ pub(crate) fn redraw_scope(
         | Message::AnimationTick(_)
         | Message::DockItemHovered(_)
         | Message::DockItemHoverLeft
+        | Message::DockScrollChanged(_)
+        | Message::DockScrollTo(_)
         | Message::DockWheel { .. } => dock(),
         Message::QueryChanged(_)
         | Message::SelectApplication(_)
@@ -92,10 +98,10 @@ pub(crate) fn redraw_scope(
 
 impl PointerFilter {
     fn zone(&self, window: iced::window::Id, x: f32, y: f32) -> (bool, bool) {
-        let y = if Some(window) == self.dock_surface {
-            y
+        let (x, y) = if Some(window) == self.dock_surface {
+            (x, y)
         } else if Some(window) == self.popup_surface {
-            self.dock_height - (self.popup_height - y)
+            popup_point_to_dock(x, y, self.popup_shift_x, self.popup_shift_y)
         } else {
             return (false, false);
         };
@@ -103,7 +109,12 @@ impl PointerFilter {
             && x < self.pill_right
             && y >= self.pill_top
             && y < self.pill_bottom;
-        let in_trigger = y >= self.trigger_top && y <= self.dock_height;
+        let in_trigger = match self.position {
+            Position::Top => y >= 0.0 && y <= self.trigger_top,
+            Position::Bottom => y >= self.trigger_top && y <= self.dock_height,
+            Position::Left => x >= 0.0 && x <= self.trigger_top,
+            Position::Right => x >= self.trigger_top && x <= self.dock_height,
+        };
         (in_pill, in_trigger)
     }
 
@@ -118,35 +129,27 @@ impl PointerFilter {
 }
 
 fn pointer_filter(state: &PickerSpike) -> PointerFilter {
-    let surface_width = if state.surface_width > 0 {
-        state.surface_width
-    } else {
-        u32::from(dock_input_width(state))
-    } as f32;
-    let pill_width = if state.pill_width > 0 {
-        state.pill_width
-    } else {
-        u32::from(dock_input_width(state))
-    } as f32;
     let dock_height = dock_geometry_height(state) as f32;
-    let pill_height = if state.pill_height > 0 {
-        state.pill_height as f32
-    } else {
-        dock_height
+    let (pill_left, pill_top, pill_width, pill_height) = dock_pill_rect(state);
+    let position = state.config.dock.position;
+    let trigger = edge_trigger_height(state) as f32;
+    let trigger_top = match position {
+        Position::Top | Position::Left => trigger,
+        Position::Bottom | Position::Right => (dock_height - trigger).max(0.0),
     };
-    let pill_left = (surface_width - pill_width).max(0.0) / 2.0;
-    let pill_top = (dock_height - pill_height - f32::from(state.config.dock.inset_px)).max(0.0);
     PointerFilter {
+        position,
         dock_surface: state.surface_id,
         popup_surface: state.popup_surface_id,
         drag_active: state.drag_source.is_some(),
         pill_left,
         pill_right: pill_left + pill_width,
         pill_top,
-        pill_bottom: (pill_top + pill_height).min(dock_height),
-        trigger_top: (dock_height - edge_trigger_height(state) as f32).max(0.0),
+        pill_bottom: pill_top + pill_height,
+        trigger_top,
         dock_height,
-        popup_height: popup_geometry_height(state) as f32,
+        popup_shift_x: popup_x_shift(state),
+        popup_shift_y: popup_y_shift(state),
     }
 }
 
@@ -249,6 +252,7 @@ pub(super) fn pointer_events(state: &PickerSpike) -> Subscription<Message> {
 #[cfg(test)]
 mod tests {
     use super::PointerFilter;
+    use crate::config::Position;
 
     fn sample_filter(
         dock_surface: iced::window::Id,
@@ -256,6 +260,7 @@ mod tests {
         drag_active: bool,
     ) -> PointerFilter {
         PointerFilter {
+            position: Position::Bottom,
             dock_surface: Some(dock_surface),
             popup_surface: Some(popup_surface),
             drag_active,
@@ -265,7 +270,8 @@ mod tests {
             pill_bottom: 70.0,
             trigger_top: 66.0,
             dock_height: 78.0,
-            popup_height: 854.0,
+            popup_shift_x: 0.0,
+            popup_shift_y: -776.0,
         }
     }
 
@@ -280,10 +286,56 @@ mod tests {
         assert_eq!(filter.zone(dock, 100.0, 72.0), (false, true));
         assert_eq!(filter.zone(dock, 100.0, 20.0), (false, false));
 
-        // Popup coordinates are anchored at the same bottom edge as the dock.
-        let popup_y = 854.0 - 78.0 + 40.0;
+        // Popup coordinates map back through the popup y shift.
+        let popup_y = 816.0;
         assert_eq!(filter.zone(popup, 500.0, popup_y), (true, false));
         assert_eq!(filter.zone(popup, 500.0, 200.0), (false, false));
+    }
+
+    #[test]
+    fn pointer_filter_is_axis_aware_for_every_position() {
+        let dock = iced::window::Id::unique();
+        let popup = iced::window::Id::unique();
+        let base = sample_filter(dock, popup, false);
+
+        let left = PointerFilter {
+            position: Position::Left,
+            pill_left: 8.0,
+            pill_right: 83.0,
+            pill_top: 288.0,
+            pill_bottom: 741.0,
+            trigger_top: 12.0,
+            dock_height: 82.0,
+            ..base
+        };
+        assert_eq!(left.zone(dock, 40.0, 500.0), (true, false));
+        assert_eq!(left.zone(dock, 5.0, 500.0), (false, true));
+        assert_eq!(left.zone(dock, 40.0, 100.0), (false, false));
+
+        let right = PointerFilter {
+            position: Position::Right,
+            pill_left: 0.0,
+            pill_right: 75.0,
+            trigger_top: 70.0,
+            ..left
+        };
+        assert_eq!(right.zone(dock, 40.0, 500.0), (true, false));
+        assert_eq!(right.zone(dock, 77.0, 500.0), (false, true));
+        assert_eq!(right.zone(dock, 20.0, 100.0), (false, false));
+
+        let top = PointerFilter {
+            position: Position::Top,
+            pill_left: 596.0,
+            pill_right: 1049.0,
+            pill_top: 8.0,
+            pill_bottom: 82.0,
+            trigger_top: 12.0,
+            dock_height: 82.0,
+            ..base
+        };
+        assert_eq!(top.zone(dock, 800.0, 40.0), (true, false));
+        assert_eq!(top.zone(dock, 800.0, 5.0), (false, true));
+        assert_eq!(top.zone(dock, 100.0, 40.0), (false, false));
     }
 
     #[test]

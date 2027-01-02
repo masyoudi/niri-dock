@@ -14,7 +14,10 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 pub struct DockConfig {
     pub position: Position,
-    pub orientation: Orientation,
+    /// Legacy value from older configs. It is accepted but ignored because the
+    /// dock position alone decides whether the dock is horizontal or vertical.
+    #[serde(default, skip_serializing)]
+    pub orientation: Option<Orientation>,
     pub scrollbar: ScrollbarMode,
     pub indicator_style: IndicatorStyle,
     pub background_mode: BackgroundMode,
@@ -39,7 +42,7 @@ impl Default for DockConfig {
     fn default() -> Self {
         Self {
             position: Position::Bottom,
-            orientation: Orientation::Horizontal,
+            orientation: None,
             scrollbar: ScrollbarMode::Hidden,
             indicator_style: IndicatorStyle::Pill,
             background_mode: BackgroundMode::LinearGradient,
@@ -100,9 +103,10 @@ pub struct PinnedApplicationConfig {
     pub match_app_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Position {
+    #[default]
     Bottom,
     Top,
     Left,
@@ -190,12 +194,6 @@ impl Config {
     pub fn validate(&self) -> Result<(), ConfigValidationError> {
         let mut problems = Vec::new();
 
-        if self.dock.position != Position::Bottom {
-            problems.push("dock.position currently supports only bottom".to_owned());
-        }
-        if self.dock.orientation != Orientation::Horizontal {
-            problems.push("dock.orientation currently supports only horizontal".to_owned());
-        }
         if !(16..=256).contains(&self.dock.icon_size) {
             problems.push("dock.icon_size must be between 16 and 256".to_owned());
         }

@@ -6,7 +6,7 @@ use iced::time::Instant;
 use iced::widget::{container, text};
 use iced::{Alignment, Color, Element, Length, Padding, Task};
 use iced_exwlshell::build_pattern::daemon;
-use iced_exwlshell::reexport::{Anchor, Layer, LayerSize, Margin};
+use iced_exwlshell::reexport::{Layer, Margin};
 use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings};
 use std::sync::OnceLock;
 
@@ -86,10 +86,11 @@ fn main() -> Result<(), iced_exwlshell::Error> {
     };
     iced_wgpu::settings::set_default_backends(default_backends);
     let initial_dock_height = dock_height_from_config(&initial_config.dock);
+    let initial_position = initial_config.dock.position;
     let initial_surface_height = dock_pill_height(&initial_config.dock)
         .saturating_add(u32::from(initial_config.dock.inset_px));
     let initial_exclusive_zone = if initial_config.behavior.visibility == VisibilityMode::AutoHide {
-        -1
+        0
     } else {
         initial_dock_height.saturating_add(u32::from(initial_config.dock.inset_px)) as i32
     };
@@ -124,9 +125,9 @@ fn main() -> Result<(), iced_exwlshell::Error> {
     .on_new_shell(|info| Some(Message::ShellCreated(info.window)))
     .wl_settings(ExWlSettings {
         layer_settings: LayerShellSettings {
-            size: LayerSize::fill_width(initial_surface_height),
+            size: dock_layer_size(initial_position, initial_surface_height),
             exclusive_zone: initial_exclusive_zone,
-            anchor: Anchor::Bottom,
+            anchor: dock_anchor(initial_position),
             margin: Margin::default(),
             layer: Layer::Overlay,
             keyboard_interactivity: iced_exwlshell::reexport::KeyboardInteractivity::OnDemand,

@@ -62,7 +62,6 @@ mod tests {
             r#"
                 [dock]
                 position = "bottom"
-                orientation = "horizontal"
                 icon_size = 48
                 spacing = 10
 
@@ -78,6 +77,30 @@ mod tests {
 
         assert_eq!(config.pinned.len(), 1);
         assert_eq!(config.pinned[0].desktop_file, "firefox.desktop");
+    }
+
+    #[test]
+    fn accepts_all_positions_without_orientation() {
+        for position in ["top", "left", "right", "bottom"] {
+            let source = format!("[dock]\nposition = \"{position}\"\n");
+            let config = Config::parse_and_validate(&source)
+                .unwrap_or_else(|error| panic!("{position} should parse: {error}"));
+            assert!(
+                !toml::to_string(&config)
+                    .expect("config should serialize")
+                    .contains("orientation")
+            );
+        }
+
+        // Older configs that still carry orientation keep loading.
+        let legacy =
+            Config::parse_and_validate("[dock]\nposition = \"left\"\norientation = \"vertical\"\n")
+                .expect("legacy orientation should be accepted");
+        assert!(
+            !toml::to_string(&legacy)
+                .expect("config should serialize")
+                .contains("orientation")
+        );
     }
 
     #[test]

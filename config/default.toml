@@ -1,6 +1,5 @@
 [dock]
 position = "bottom"
-orientation = "horizontal"
 scrollbar = "hidden"
 indicator_style = "pill"
 background_mode = "linear-gradient"

@@ -1,14 +1,11 @@
 use super::state::start_visibility_transition;
 use super::{Message, PickerSpike};
 use crate::layout::{
-    dock_height_from_config, input_region_message, pin_drop_slot, pointer_is_in_trigger,
-    pointer_is_over_pill, popup_geometry_height, popup_input_region_message,
+    input_region_message, pin_drop_slot, pointer_is_in_trigger, pointer_is_over_pill,
+    popup_input_region_message, popup_point_to_dock, popup_x_shift, popup_y_shift,
 };
-use crate::ui::{color_picker_rect, context_popup_rect, picker_anchor_left};
-use crate::{
-    COLOR_PICKER_HEIGHT, COLOR_PICKER_WIDTH, PICKER_POPUP_HEIGHT, PICKER_POPUP_WIDTH,
-    POPUP_SURFACE_EXTRA_HEIGHT,
-};
+use crate::ui::{color_picker_rect, context_popup_rect, picker_popup_rect};
+use crate::{COLOR_PICKER_HEIGHT, COLOR_PICKER_WIDTH};
 use iced::Task;
 use iced::time::Instant;
 use iced::widget::operation;
@@ -139,7 +136,7 @@ pub(super) fn pointer_moved(
         state.drag_target = pin_drop_slot(state, x, y);
     }
     if state.auto_hide && !state.dock_visible && !state.niri_state.overview_open {
-        let in_trigger = pointer_is_in_trigger(state, y);
+        let in_trigger = pointer_is_in_trigger(state, x, y);
         if in_trigger && !state.pointer_inside_trigger {
             state.pointer_inside_trigger = true;
             state.show_generation = state.show_generation.wrapping_add(1);
@@ -158,7 +155,7 @@ pub(super) fn pointer_moved(
         }
     } else if state.auto_hide && (state.dock_visible || state.niri_state.overview_open) {
         let in_pill = pointer_is_over_pill(state, x, y);
-        let in_trigger = pointer_is_in_trigger(state, y);
+        let in_trigger = pointer_is_in_trigger(state, x, y);
         if in_pill || in_trigger {
             state.pointer_inside_dock = true;
             state.pointer_inside_trigger = in_trigger;
@@ -287,30 +284,14 @@ pub(super) fn outside_click(
                 return Task::none();
             }
             if let Some((x, y)) = pointer_position {
-                let surface_height = popup_geometry_height(state) as f32;
-                let dock_left =
-                    (state.surface_width.saturating_sub(state.pill_width) as f32 / 2.0).max(0.0);
-                let dock_top = surface_height
-                    - state.pill_height as f32
-                    - f32::from(state.config.dock.inset_px);
-                let inside_dock = x >= dock_left
-                    && x <= dock_left + state.pill_width as f32
-                    && y >= dock_top
-                    && y <= surface_height;
+                let (dock_x, dock_y) =
+                    popup_point_to_dock(x, y, popup_x_shift(state), popup_y_shift(state));
+                let inside_dock = pointer_is_over_pill(state, dock_x, dock_y);
                 let (popup_left, popup_top, popup_width, popup_height) =
                     if state.context_target.is_some() {
                         context_popup_rect(state)
                     } else {
-                        (
-                            picker_anchor_left(state),
-                            (surface_height
-                                - dock_height_from_config(&state.config.dock) as f32
-                                - f32::from(state.config.dock.inset_px)
-                                - POPUP_SURFACE_EXTRA_HEIGHT as f32)
-                                .max(0.0),
-                            PICKER_POPUP_WIDTH,
-                            PICKER_POPUP_HEIGHT,
-                        )
+                        picker_popup_rect(state)
                     };
                 let inside_popup = x >= popup_left
                     && x <= popup_left + popup_width
@@ -409,4 +390,57 @@ pub(super) fn schedule_hide(state: &mut PickerSpike, id: iced::window::Id) -> Ta
         },
         |(generation, id)| Message::HideAfterDelay { generation, id },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::new_pointer_filter;
+    use crate::config::{Config, Position, VisibilityMode};
+
+    fn state_at(
+        position: Position,
+        surface_w: u32,
+        surface_h: u32,
+        pill_w: u32,
+        pill_h: u32,
+    ) -> (PickerSpike, iced::window::Id) {
+        let mut config = Config::default();
+        config.dock.position = position;
+        config.behavior.visibility = VisibilityMode::AutoHide;
+        let mut state = PickerSpike::new(config, None, new_pointer_filter());
+        let id = iced::window::Id::unique();
+        state.surface_id = Some(id);
+        state.auto_hide = true;
+        state.dock_visible = false;
+        state.surface_width = surface_w;
+        state.surface_height = surface_h;
+        state.pill_width = pill_w;
+        state.pill_height = pill_h;
+        (state, id)
+    }
+
+    #[test]
+    fn trigger_shows_dock_for_all_positions() {
+        let cases = [
+            (Position::Bottom, 1646, 82, 453, 74, 800.0, 77.0),
+            (Position::Top, 1646, 82, 453, 74, 800.0, 5.0),
+            (Position::Left, 82, 1029, 75, 453, 5.0, 500.0),
+            (Position::Right, 82, 1029, 75, 453, 77.0, 500.0),
+        ];
+        for (position, sw, sh, pw, ph, x, y) in cases {
+            let (mut state, id) = state_at(position, sw, sh, pw, ph);
+            assert!(pointer_is_in_trigger(&state, x, y), "{position:?} trigger");
+            let _ = pointer_entered(&mut state, id);
+            assert!(state.pointer_inside_trigger, "{position:?} inside trigger");
+            let generation = state.show_generation;
+            let _ = pointer_moved(&mut state, id, x, y);
+            assert_eq!(
+                state.show_generation, generation,
+                "{position:?} generation kept"
+            );
+            let _ = show_after_delay(&mut state, generation, id);
+            assert!(state.dock_visible, "{position:?} dock visible after show");
+        }
+    }
 }

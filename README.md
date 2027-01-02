@@ -43,12 +43,13 @@ For a development build with faster incremental rebuilds:
 cargo run
 ```
 
-To build a binary for manual installation:
+To build and install the release binary into `~/.local/bin`:
 
 ```sh
-cargo build --release
-install -Dm755 target/release/niri-dock "$HOME/.local/bin/niri-dock"
+make install
 ```
+
+Use `make install BINDIR=/some/other/bin` to install somewhere else. `make check` and `make test` run the format, lint, compile, and test checks.
 
 You can then launch `niri-dock` from a terminal inside Niri or add it to your Niri startup commands using the path where you installed it. This repository does not currently provide a package or system service.
 
@@ -79,7 +80,6 @@ Example:
 ```toml
 [dock]
 position = "bottom"
-orientation = "horizontal"
 scrollbar = "automatic"
 indicator_style = "pill"
 background_mode = "linear-gradient"
@@ -118,8 +118,7 @@ match_app_ids = ["firefox"]
 
 | Key | Values and effect |
 | --- | --- |
-| `position` | Currently only `"bottom"` is supported. |
-| `orientation` | Currently only `"horizontal"` is supported. |
+| `position` | `"bottom"`, `"top"`, `"left"`, or `"right"`. |
 | `scrollbar` | `"hidden"` or `"automatic"`. |
 | `indicator_style` | `"dot"`, `"pill"`, or `"bordered"` for running/focused app indicators. |
 | `background_mode` | `"solid"` or `"linear-gradient"`. |

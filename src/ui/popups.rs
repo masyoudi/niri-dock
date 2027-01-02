@@ -1,6 +1,7 @@
 use super::theme::{
     popup_border_color, popup_button_style, popup_destructive_button_style, popup_surface_color,
 };
+use crate::config::Position;
 use crate::*;
 use iced::widget::{button, column, container, text};
 
@@ -121,58 +122,79 @@ pub(super) fn popup_frame<'a>(
 pub(crate) fn context_popup_rect(state: &PickerSpike) -> (f32, f32, f32, f32) {
     let width = 280.0;
     let height = 140.0;
-    let surface_width = state.surface_width as f32;
+    let position = state.config.dock.position;
+    let surface_width = popup_geometry_width(state) as f32;
     let surface_height = popup_geometry_height(state) as f32;
-    let dock_top = surface_height
-        - dock_height_from_config(&state.config.dock) as f32
-        - f32::from(state.config.dock.inset_px);
-    let fallback_anchor = (picker_anchor_left(state) + 180.0, dock_top);
+    if dock_is_vertical(position) {
+        let (_, pill_top, _, pill_height) = dock_pill_rect(state);
+        let fallback_anchor = (0.0, pill_top + pill_height / 2.0);
+        let (_, anchor_y) = state.context_anchor.unwrap_or(fallback_anchor);
+        let left = vertical_popup_left(state, width);
+        let top = (anchor_y - height / 2.0).clamp(0.0, (surface_height - height).max(0.0));
+        return (left, top, width, height);
+    }
+    let top_anchored = position == Position::Top;
+    let shift_y = popup_y_shift(state);
+    let dock_edge = if top_anchored {
+        dock_surface_height(state) as f32 - shift_y
+    } else {
+        -shift_y
+    };
+    let fallback_anchor = (picker_anchor_left(state) + 180.0, dock_edge);
     let (anchor_x, _) = state.context_anchor.unwrap_or(fallback_anchor);
     anchored_popup_rect(
         surface_width,
         surface_height,
-        anchor_x,
-        dock_top,
+        (anchor_x, dock_edge),
         width,
         height,
-        5.0,
+        POPUP_GAP,
+        top_anchored,
     )
 }
 
 fn anchored_popup_rect(
     surface_width: f32,
     surface_height: f32,
-    anchor_x: f32,
-    anchor_y: f32,
+    (anchor_x, anchor_y): (f32, f32),
     width: f32,
     height: f32,
     gap: f32,
+    below: bool,
 ) -> (f32, f32, f32, f32) {
     let left = (anchor_x - width / 2.0).clamp(0.0, (surface_width - width).max(0.0));
-    let top = (anchor_y - height - gap).clamp(0.0, (surface_height - height).max(0.0));
+    let top = if below {
+        anchor_y + gap
+    } else {
+        anchor_y - height - gap
+    }
+    .clamp(0.0, (surface_height - height).max(0.0));
     (left, top, width, height)
 }
 
 pub(crate) fn context_item_anchor(state: &PickerSpike, target: &ContextTarget) -> (f32, f32) {
-    let surface_width = state.surface_width as f32;
-    let dock_left = (surface_width - state.pill_width as f32).max(0.0) / 2.0;
-    let dock_top = popup_geometry_height(state) as f32
-        - state.pill_height as f32
-        - f32::from(state.config.dock.inset_px);
+    let position = state.config.dock.position;
+    let vertical = dock_is_vertical(position);
+    let surface_width = popup_geometry_width(state) as f32;
+    let surface_height = popup_geometry_height(state) as f32;
+    let (pill_left, pill_top, pill_width, pill_height) = dock_pill_rect(state);
     let icon_size = f32::from(state.config.dock.icon_size);
     let padding = f32::from(state.config.dock.padding);
     let spacing = f32::from(state.config.dock.spacing);
-    let item_width = icon_size + padding * 2.0;
-    let apps_width = icon_size + padding * 2.0;
-    let x = match target {
+    let item_extent = icon_size + padding * 2.0;
+    let apps_extent = icon_size + padding * 2.0;
+    let relative = match target {
         ContextTarget::Pin(desktop_file) => state
             .config
             .pinned
             .iter()
             .position(|pin| pin.desktop_file == *desktop_file)
             .map(|index| {
-                let first_pin_left = dock_left + 14.0 + apps_width + spacing;
-                first_pin_left + index as f32 * (item_width + spacing) + item_width / 2.0
+                PILL_EDGE_INSET
+                    + apps_extent
+                    + spacing
+                    + index as f32 * (item_extent + spacing)
+                    + item_extent / 2.0
                     - state.dock_scroll_offset
             }),
         ContextTarget::Window { id, .. } => {
@@ -187,22 +209,41 @@ pub(crate) fn context_item_anchor(state: &PickerSpike, target: &ContextTarget) -
                         .is_some_and(|window| window.id.0 == *id)
                 })
                 .map(|index| {
-                    let running_left = dock_left
-                        + 14.0
-                        + apps_width
-                        + state.config.pinned.len() as f32 * (item_width + spacing)
+                    PILL_EDGE_INSET
+                        + apps_extent
+                        + state.config.pinned.len() as f32 * (item_extent + spacing)
                         + spacing * 2.0
-                        + 1.0;
-                    running_left + index as f32 * (item_width + spacing) + item_width / 2.0
+                        + 1.0
+                        + index as f32 * (item_extent + spacing)
+                        + item_extent / 2.0
                         - state.dock_scroll_offset
                 })
         }
     };
+    if vertical {
+        let fallback_y = state
+            .pointer_position
+            .map(|(_, y)| y)
+            .unwrap_or(pill_top + pill_height / 2.0);
+        let y = relative
+            .map(|relative| pill_top + relative)
+            .unwrap_or(fallback_y)
+            .clamp(0.0, surface_height);
+        return (pill_left + pill_width / 2.0, y);
+    }
+    let shift_y = popup_y_shift(state);
+    let dock_top = match position {
+        Position::Top => dock_surface_height(state) as f32 - shift_y,
+        _ => -shift_y,
+    };
     let fallback_x = state
         .pointer_position
         .map(|(x, _)| x)
-        .unwrap_or(dock_left + state.pill_width as f32 / 2.0);
-    let x = x.unwrap_or(fallback_x).clamp(0.0, surface_width);
+        .unwrap_or(pill_left + pill_width / 2.0);
+    let x = relative
+        .map(|relative| pill_left + relative)
+        .unwrap_or(fallback_x)
+        .clamp(0.0, surface_width);
     (x, dock_top)
 }
 
@@ -213,16 +254,28 @@ mod tests {
     #[test]
     fn popup_rect_stays_inside_surface_and_above_its_anchor() {
         assert_eq!(
-            anchored_popup_rect(800.0, 600.0, 400.0, 500.0, 280.0, 140.0, 5.0),
+            anchored_popup_rect(800.0, 600.0, (400.0, 500.0), 280.0, 140.0, 5.0, false),
             (260.0, 355.0, 280.0, 140.0)
         );
         assert_eq!(
-            anchored_popup_rect(800.0, 600.0, 10.0, 20.0, 280.0, 140.0, 5.0),
+            anchored_popup_rect(800.0, 600.0, (10.0, 20.0), 280.0, 140.0, 5.0, false),
             (0.0, 0.0, 280.0, 140.0)
         );
         assert_eq!(
-            anchored_popup_rect(200.0, 80.0, 100.0, 40.0, 280.0, 140.0, 5.0),
+            anchored_popup_rect(200.0, 80.0, (100.0, 40.0), 280.0, 140.0, 5.0, false),
             (0.0, 0.0, 280.0, 140.0)
+        );
+    }
+
+    #[test]
+    fn popup_rect_opens_below_a_top_dock() {
+        assert_eq!(
+            anchored_popup_rect(800.0, 600.0, (400.0, 60.0), 280.0, 140.0, 5.0, true),
+            (260.0, 65.0, 280.0, 140.0)
+        );
+        assert_eq!(
+            anchored_popup_rect(800.0, 200.0, (400.0, 190.0), 280.0, 140.0, 5.0, true),
+            (260.0, 60.0, 280.0, 140.0)
         );
     }
 }
