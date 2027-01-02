@@ -11,14 +11,6 @@ use std::sync::{Mutex, OnceLock};
 static ICON_RESOLUTION_CACHE: OnceLock<Mutex<HashMap<String, Option<PathBuf>>>> = OnceLock::new();
 static ICON_HANDLE_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedIconHandle>>> = OnceLock::new();
 
-fn clear_icon_resolution_cache() {
-    if let Some(cache) = ICON_RESOLUTION_CACHE.get()
-        && let Ok(mut cache) = cache.lock()
-    {
-        cache.clear();
-    }
-}
-
 pub(crate) fn application_directories() -> Vec<PathBuf> {
     let data_home = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -64,7 +56,6 @@ fn push_directory(directories: &mut Vec<PathBuf>, directory: PathBuf) {
 }
 
 fn discover_applications() -> Vec<DesktopApp> {
-    clear_icon_resolution_cache();
     let mut by_id = BTreeMap::new();
     for app_info in gio::AppInfo::all().into_iter() {
         let desktop_app = app_info.clone().downcast::<gio::DesktopAppInfo>().ok();
